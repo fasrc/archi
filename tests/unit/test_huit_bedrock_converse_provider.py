@@ -824,3 +824,59 @@ def test_a_persistent_network_failure_is_raised_after_max_retries(monkeypatch):
     with pytest.raises(requests.ConnectionError):
         _model(max_retries=1).invoke("hi")
     assert len(attempts) == 2
+
+
+# --- trial plan requirements: inline thinking text, model-specific request fields ----
+
+
+def test_inline_thinking_text_is_stripped_from_the_answer(monkeypatch):
+    """Nova writes its reasoning into the text as <thinking>…</thinking>.
+
+    Every consumer of the answer (the chat page, the judge) would read it as part of
+    the answer, so it is removed. The raw blocks keep it.
+    """
+    raw = (
+        "<thinking>The user wants GPUs.\nSearch first.</thinking>\n\nUse --gres=gpu:1."
+    )
+    _capture(monkeypatch, _reply([{"text": raw}]))
+    result = _model().invoke("hi")
+    assert result.content == "Use --gres=gpu:1."
+    assert result.additional_kwargs["converse_content"]["blocks"] == [{"text": raw}]
+
+
+def test_text_without_thinking_tags_is_untouched(monkeypatch):
+    _capture(monkeypatch, _reply([{"text": "Compare a < b and b > c."}]))
+    assert _model().invoke("hi").content == "Compare a < b and b > c."
+
+
+def test_a_turn_that_was_only_thinking_text_is_not_sent_back_as_text(monkeypatch):
+    calls = _capture(
+        monkeypatch,
+        _reply([{"text": "<thinking>plan</thinking>"}, _tool_use("t1")]),
+        _reply([{"text": "done"}]),
+    )
+    model = _model().bind_tools([SEARCH_TOOL])
+    message = model.invoke("q")
+    assert message.content == ""
+    model.invoke(
+        [
+            HumanMessage(content="q"),
+            message,
+            ToolMessage(content="r", tool_call_id="t1"),
+        ]
+    )
+    assert calls[1]["body"]["messages"][1]["content"] == [_tool_use("t1")]
+
+
+def test_additional_model_request_fields_are_passed_through(monkeypatch):
+    calls = _capture(monkeypatch)
+    fields = {"reasoningConfig": {"type": "disabled"}}
+    provider = _provider({"additional_model_request_fields": fields})
+    provider.get_chat_model(MODEL).invoke("hi")
+    assert calls[0]["body"]["additionalModelRequestFields"] == fields
+
+
+def test_no_additional_fields_by_default(monkeypatch):
+    calls = _capture(monkeypatch)
+    _model().invoke("hi")
+    assert "additionalModelRequestFields" not in calls[0]["body"]

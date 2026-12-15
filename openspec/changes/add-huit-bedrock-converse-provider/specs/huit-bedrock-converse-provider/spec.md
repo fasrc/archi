@@ -129,6 +129,10 @@ modified.
 - **WHEN** the reply holds a `reasoningContent` block and a text block
 - **THEN** the returned message's content equals the text block alone
 
+#### Scenario: Inline thinking text is removed from the answer
+- **WHEN** a reply's text holds a `<thinking>…</thinking>` span followed by the answer
+- **THEN** the returned message's content is the answer without the span, and the stored raw blocks still hold the original text
+
 #### Scenario: Reasoning is replayed verbatim
 - **WHEN** a reply holding a `reasoningContent` block and a `toolUse` block is returned, and the caller sends that message back followed by a tool message
 - **THEN** the assistant turn in the next request equals the reply's content blocks exactly, including the reasoning block
@@ -164,6 +168,10 @@ when a value was configured or passed, and SHALL always include `maxTokens`.
 #### Scenario: Configured temperature
 - **WHEN** the provider's `extra_kwargs` set `temperature: 0.3`
 - **THEN** `inferenceConfig.temperature` is `0.3`
+
+#### Scenario: Model-specific request fields
+- **WHEN** the provider's `extra_kwargs` set `additional_model_request_fields`
+- **THEN** the body carries them unchanged as `additionalModelRequestFields`, and the key is absent when none are set
 
 #### Scenario: Timeout alias
 - **WHEN** `get_chat_model` receives `timeout=300` and no `request_timeout`

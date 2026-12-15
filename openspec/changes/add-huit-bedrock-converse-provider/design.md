@@ -160,6 +160,12 @@ unchanged. The direct probe is the evidence for the edited-history case. The smo
 (Decision 10) shows replay across real agent rounds, but its short run does not reach the
 context bound, so it does not repeat the edit.
 
+Two smaller pieces follow from the trial plan. Nova writes reasoning into its answer text
+as `<thinking>…</thinking>`; that span is removed from `content` for the same reason
+(the raw blocks keep it). And `additional_model_request_fields` in `extra_kwargs` is passed
+through as Converse's `additionalModelRequestFields`, which is where a vendor-specific
+switch such as "reasoning off" goes for a model that has one. Claude 5.5 has none.
+
 *Alternative considered:* put reasoning into `content` as typed parts. Rejected: every
 consumer of `content` in archi (the chat page, the benchmark answer, the judge bundle)
 treats it as the answer, so reasoning would leak into scored answers.

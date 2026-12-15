@@ -23,6 +23,7 @@ this module builds, so a caller never has to know which model it is talking to:
 from __future__ import annotations
 
 import json
+import re
 import time
 from typing import (
     Any,
@@ -114,7 +115,12 @@ CHAT_MODEL_SETTINGS = (
     "top_p",
     "request_timeout",
     "max_retries",
+    "additional_model_request_fields",
 )
+
+# Some models (Nova) write their reasoning into the answer text between these tags
+# instead of returning a separate reasoning block.
+_INLINE_THINKING = re.compile(r"<thinking>.*?</thinking>\s*", re.DOTALL)
 RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
 MAX_BACKOFF_SECONDS = 30.0
 
@@ -383,6 +389,8 @@ def parse_converse_reply(payload: Dict[str, Any], model_id: str = "") -> AIMessa
     """
     blocks = ((payload.get("output") or {}).get("message") or {}).get("content") or []
     text = "".join(block["text"] for block in blocks if "text" in block)
+    # Inline reasoning is not part of the answer either; the raw blocks keep it.
+    text = _INLINE_THINKING.sub("", text)
     tool_calls = [
         ToolCall(
             name=block["toolUse"].get("name", ""),
@@ -426,6 +434,9 @@ class HuitBedrockConverseChat(BaseChatModel):
     # float, as on huit_bedrock: an evaluator profile may declare a fractional timeout.
     request_timeout: float = Field(default=120)
     max_retries: int = Field(default=4)
+    # Sent as Converse's `additionalModelRequestFields`: the place for a setting only
+    # one vendor understands, such as turning a model's reasoning off.
+    additional_model_request_fields: Optional[Dict[str, Any]] = Field(default=None)
 
     @property
     def _llm_type(self) -> str:
@@ -482,6 +493,8 @@ class HuitBedrockConverseChat(BaseChatModel):
         body: Dict[str, Any] = {"messages": turns, "inferenceConfig": inference}
         if system:
             body["system"] = system
+        if self.additional_model_request_fields:
+            body["additionalModelRequestFields"] = self.additional_model_request_fields
         if tools:
             body["toolConfig"] = {"tools": tools}
             if kwargs.get("tool_choice") is not None:

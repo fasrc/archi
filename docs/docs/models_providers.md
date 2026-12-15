@@ -127,7 +127,10 @@ Things to know:
 - **No streaming.** The answer appears in the chat page when it is complete.
 - **Reasoning is not shown.** Models that return their reasoning separately (Claude 5.5)
   have it kept out of the answer and sent back unchanged on the next step, as Bedrock
-  expects.
+  expects. Reasoning a model writes into its answer as `<thinking>…</thinking>` (Nova) is
+  removed from the answer.
+- **Vendor-specific settings.** `extra_kwargs.additional_model_request_fields` is sent as
+  Converse's `additionalModelRequestFields`, for a switch only one vendor understands.
 - **Token counts.** Every reply carries Bedrock's input, output and cache token counts.
 - **Context window.** Six models have a built-in window (measured against the proxy in
   December 2026). For any other model id, declare one under
