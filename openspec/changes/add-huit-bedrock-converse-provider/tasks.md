@@ -53,23 +53,23 @@ Standing rules:
 
 ## 6. Reasoning blocks
 
-- [ ] 6.1 Tests: reply with `reasoningContent` + text → content is the text only, raw blocks stored under `additional_kwargs["converse_content"]` with the model id; sending that message back unchanged replays the exact blocks; changing its tool calls or content triggers the rebuild path with no reasoning block; stored blocks from another model id are not replayed; replacing an earlier tool message's content does not disturb the replay.
-- [ ] 6.2 Implement the stash on reply and the consistency check on replay.
-- [ ] 6.3 Gate, commit.
+- [x] 6.1 Tests: reply with `reasoningContent` + text → content is the text only, raw blocks stored under `additional_kwargs["converse_content"]` with the model id; sending that message back unchanged replays the exact blocks; changing its tool calls or content triggers the rebuild path with no reasoning block; stored blocks from another model id are not replayed; replacing an earlier tool message's content does not disturb the replay.
+- [x] 6.2 Implement the stash on reply and the consistency check on replay.
+- [x] 6.3 Gate, commit.
 
 ## 7. Sampling, limits, timeout
 
-- [ ] 7.1 Tests: default request has `inferenceConfig.maxTokens` and no `temperature`; `extra_kwargs: {temperature: 0.3}` sends 0.3; `stop` becomes `stopSequences`; `timeout` is honoured as an alias for `request_timeout`, and an explicit `request_timeout` wins; a fractional timeout is accepted.
-- [ ] 7.2 Implement the optional fields and the `get_chat_model` keyword handling (`max_tokens`, `temperature`, `top_p`, `request_timeout`, `max_retries`).
-- [ ] 7.3 Gate, commit.
+- [x] 7.1 Tests: default request has `inferenceConfig.maxTokens` and no `temperature`; `extra_kwargs: {temperature: 0.3}` sends 0.3; `stop` becomes `stopSequences`; `timeout` is honoured as an alias for `request_timeout`, and an explicit `request_timeout` wins; a fractional timeout is accepted.
+- [x] 7.2 Implement the optional fields and the `get_chat_model` keyword handling (`max_tokens`, `temperature`, `top_p`, `request_timeout`, `max_retries`).
+- [x] 7.3 Gate, commit.
 
 ## 8. Usage and errors
 
-- [ ] 8.1 Tests: plain usage maps to `usage_metadata`; cache counts map to `input_token_details`; missing usage leaves `usage_metadata` unset; `response_metadata` holds the raw usage, `model_name` and `stop_reason`; a `UsageRecorder` callback records one call with the right counts under the model id.
-- [ ] 8.2 Live probe, not a test: send one request that exceeds the window to the cheapest model of each vendor (`us.anthropic.claude-haiku-5-5`, `nvidia.nemotron-nano-3-30b`, `mistral.mistral-large-3-675b-instruct`, `us.amazon.nova-2-lite-v1:0`), record status and message text in `bench-runs/hosted-model-screen-2026-12/overflow_probe.json` on the lab share, and paste the four messages into a comment above the matcher constant. If a model's window makes the probe cost more than about a dollar, skip that model and say so in the comment.
-- [ ] 8.3 Tests: each recorded too-long message raises `HuitBedrockContextOverflowError` and `BaseReactAgent._is_context_overflow_error` returns true for it; 429 then 200 sends two requests and returns the reply; persistent 429 with `max_retries: 2` sends three and raises naming 429; a non-overflow 400 sends one request and the error carries the status and at most 500 body characters; no exception text contains the key. Patch `time.sleep` so the suite stays fast.
-- [ ] 8.4 Implement usage mapping, the overflow matcher, the retry loop with capped exponential backoff, and the error shapes.
-- [ ] 8.5 Gate, commit.
+- [x] 8.1 Tests: plain usage maps to `usage_metadata`; cache counts map to `input_token_details`; missing usage leaves `usage_metadata` unset; `response_metadata` holds the raw usage, `model_name` and `stop_reason`; a `UsageRecorder` callback records one call with the right counts under the model id.
+- [x] 8.2 Live probe, not a test: send one request that exceeds the window to the cheapest model of each vendor (`us.anthropic.claude-haiku-5-5`, `nvidia.nemotron-nano-3-30b`, `mistral.mistral-large-3-675b-instruct`, `us.amazon.nova-2-lite-v1:0`), record status and message text in `bench-runs/hosted-model-screen-2026-12/overflow_probe.json` on the lab share, and paste the four messages into a comment above the matcher constant. If a model's window makes the probe cost more than about a dollar, skip that model and say so in the comment.
+- [x] 8.3 Tests: each recorded too-long message raises `HuitBedrockContextOverflowError` and `BaseReactAgent._is_context_overflow_error` returns true for it; 429 then 200 sends two requests and returns the reply; persistent 429 with `max_retries: 2` sends three and raises naming 429; a non-overflow 400 sends one request and the error carries the status and at most 500 body characters; no exception text contains the key. Patch `time.sleep` so the suite stays fast.
+- [x] 8.4 Implement usage mapping, the overflow matcher, the retry loop with capped exponential backoff, and the error shapes.
+- [x] 8.5 Gate, commit.
 
 ## 9. Wiring outside the module
 

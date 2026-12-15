@@ -13,6 +13,7 @@ import pytest
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from pydantic import BaseModel
 
+from src.archi.pipelines.agents.base_react import BaseReActAgent
 from src.archi.providers import get_provider
 from src.archi.providers import huit_bedrock_converse_provider as mod
 from src.archi.providers.base import ProviderConfig, ProviderType
@@ -20,6 +21,7 @@ from src.archi.providers.huit_bedrock_converse_provider import (
     HuitBedrockConverseChat,
     HuitBedrockConverseProvider,
 )
+from src.utils.llm_usage import UsageRecorder
 
 MODEL = "nvidia.nemotron-nano-3-30b"
 KEY = "test-key-do-not-leak"
@@ -410,3 +412,298 @@ def test_tool_history_without_bound_tools_is_flattened_to_text(monkeypatch):
     joined = " ".join(block["text"] for block in blocks)
     assert "search_docs" in joined and "gpu" in joined
     assert "Use --gres=gpu:1" in joined
+
+
+# --- 6. reasoning blocks -----------------------------------------------------------
+
+REASONING = {
+    "reasoningContent": {
+        "reasoningText": {"text": "The user wants GPUs.", "signature": "sig-abc"}
+    }
+}
+
+
+def _reasoned_reply(monkeypatch, model=None):
+    """One reply holding reasoning + a tool request; returns (message, calls)."""
+    calls = _capture(
+        monkeypatch,
+        _reply([REASONING, _tool_use("t1")], stop="tool_use"),
+        _reply([{"text": "done"}]),
+    )
+    model = model or _model()
+    message = model.bind_tools([SEARCH_TOOL]).invoke("q")
+    return message, calls
+
+
+def test_reasoning_is_kept_out_of_the_answer(monkeypatch):
+    _capture(monkeypatch, _reply([REASONING, {"text": "Use --gres=gpu:1."}]))
+    result = _model().invoke("q")
+    assert result.content == "Use --gres=gpu:1."
+    stash = result.additional_kwargs["converse_content"]
+    assert stash["model_id"] == MODEL
+    assert stash["blocks"][0] == REASONING
+
+
+def test_reasoning_is_replayed_verbatim(monkeypatch):
+    message, calls = _reasoned_reply(monkeypatch)
+    _model().bind_tools([SEARCH_TOOL]).invoke(
+        [
+            HumanMessage(content="q"),
+            message,
+            ToolMessage(content="r", tool_call_id="t1"),
+        ]
+    )
+    assistant = calls[1]["body"]["messages"][1]
+    assert assistant == {"role": "assistant", "content": [REASONING, _tool_use("t1")]}
+
+
+def test_replay_survives_an_edit_to_an_earlier_tool_result(monkeypatch):
+    message, calls = _reasoned_reply(monkeypatch)
+    forced = _ai_call("f1")
+    _model().bind_tools([SEARCH_TOOL]).invoke(
+        [
+            HumanMessage(content="q"),
+            forced,
+            ToolMessage(content="[cleared]", tool_call_id="f1"),
+            message,
+            ToolMessage(content="r", tool_call_id="t1"),
+        ]
+    )
+    assert calls[1]["body"]["messages"][3]["content"] == [REASONING, _tool_use("t1")]
+
+
+def test_edited_message_is_rebuilt_without_reasoning(monkeypatch):
+    message, calls = _reasoned_reply(monkeypatch)
+    edited = message.model_copy(update={"content": "I changed this."})
+    _model().bind_tools([SEARCH_TOOL]).invoke(
+        [HumanMessage(content="q"), edited, ToolMessage(content="r", tool_call_id="t1")]
+    )
+    assistant = calls[1]["body"]["messages"][1]["content"]
+    assert assistant == [{"text": "I changed this."}, _tool_use("t1")]
+
+
+def test_changed_tool_calls_are_rebuilt_without_reasoning(monkeypatch):
+    message, calls = _reasoned_reply(monkeypatch)
+    edited = message.model_copy(
+        update={
+            "tool_calls": [{"name": "search_docs", "args": {"query": "x"}, "id": "t9"}]
+        }
+    )
+    _model().bind_tools([SEARCH_TOOL]).invoke(
+        [HumanMessage(content="q"), edited, ToolMessage(content="r", tool_call_id="t9")]
+    )
+    assert calls[1]["body"]["messages"][1]["content"] == [_tool_use("t9", query="x")]
+
+
+def test_blocks_from_another_model_are_not_replayed(monkeypatch):
+    message, calls = _reasoned_reply(monkeypatch)
+    other = HuitBedrockConverseChat(model_id="other.model", api_key=KEY)
+    other.bind_tools([SEARCH_TOOL]).invoke(
+        [
+            HumanMessage(content="q"),
+            message,
+            ToolMessage(content="r", tool_call_id="t1"),
+        ]
+    )
+    assert calls[1]["body"]["messages"][1]["content"] == [_tool_use("t1")]
+
+
+def test_stored_blocks_are_not_replayed_when_tools_are_flattened(monkeypatch):
+    message, calls = _reasoned_reply(monkeypatch)
+    _model().invoke(
+        [
+            HumanMessage(content="q"),
+            message,
+            ToolMessage(content="r", tool_call_id="t1"),
+        ]
+    )
+    blocks = [b for t in calls[1]["body"]["messages"] for b in t["content"]]
+    assert all(set(block) == {"text"} for block in blocks)
+
+
+# --- 7. sampling, limits, timeout ---------------------------------------------------
+
+
+def test_default_request_sends_max_tokens_and_no_temperature(monkeypatch):
+    calls = _capture(monkeypatch)
+    _model().invoke("hi")
+    assert calls[0]["body"]["inferenceConfig"] == {"maxTokens": 4096}
+
+
+def test_configured_sampling_is_sent(monkeypatch):
+    calls = _capture(monkeypatch)
+    _model(temperature=0.3, top_p=0.9, max_tokens=512).invoke("hi", stop=["END"])
+    assert calls[0]["body"]["inferenceConfig"] == {
+        "maxTokens": 512,
+        "temperature": 0.3,
+        "topP": 0.9,
+        "stopSequences": ["END"],
+    }
+
+
+def _provider(extra_kwargs=None):
+    return HuitBedrockConverseProvider(
+        ProviderConfig(
+            provider_type=ProviderType.HUIT_BEDROCK_CONVERSE,
+            api_key=KEY,
+            extra_kwargs=extra_kwargs or {},
+        )
+    )
+
+
+def test_extra_kwargs_reach_the_model(monkeypatch):
+    calls = _capture(monkeypatch)
+    provider = _provider({"temperature": 0.3, "max_tokens": 900, "max_retries": 1})
+    model = provider.get_chat_model(MODEL)
+    model.invoke("hi")
+    assert calls[0]["body"]["inferenceConfig"] == {"maxTokens": 900, "temperature": 0.3}
+    assert model.max_retries == 1
+
+
+def test_call_keywords_win_over_extra_kwargs():
+    model = _provider({"temperature": 0.3}).get_chat_model(MODEL, temperature=0.7)
+    assert model.temperature == 0.7
+
+
+def test_timeout_is_an_alias_for_request_timeout(monkeypatch):
+    calls = _capture(monkeypatch)
+    model = _provider().get_chat_model(MODEL, timeout=300.5)
+    model.invoke("hi")
+    assert calls[0]["timeout"] == 300.5
+
+
+def test_explicit_request_timeout_wins_over_the_alias():
+    model = _provider().get_chat_model(MODEL, timeout=300, request_timeout=45)
+    assert model.request_timeout == 45
+
+
+# --- 8. usage and errors -------------------------------------------------------------
+
+
+def test_plain_usage_is_reported(monkeypatch):
+    usage = {"inputTokens": 443, "outputTokens": 58, "totalTokens": 501}
+    _capture(monkeypatch, _reply(usage=usage, stop="end_turn"))
+    result = _model().invoke("hi")
+    assert result.usage_metadata == {
+        "input_tokens": 443,
+        "output_tokens": 58,
+        "total_tokens": 501,
+    }
+    assert result.response_metadata["usage"] == usage
+    assert result.response_metadata["model_name"] == MODEL
+    assert result.response_metadata["stop_reason"] == "end_turn"
+
+
+def test_cache_counts_are_reported(monkeypatch):
+    usage = {
+        "inputTokens": 100,
+        "outputTokens": 10,
+        "totalTokens": 110,
+        "cacheReadInputTokens": 300,
+        "cacheWriteInputTokens": 50,
+    }
+    _capture(monkeypatch, _reply(usage=usage))
+    result = _model().invoke("hi")
+    assert result.usage_metadata["input_token_details"] == {
+        "cache_read": 300,
+        "cache_creation": 50,
+    }
+
+
+def test_zero_cache_counts_add_no_details(monkeypatch):
+    usage = {
+        "inputTokens": 1,
+        "outputTokens": 1,
+        "totalTokens": 2,
+        "cacheReadInputTokens": 0,
+        "cacheWriteInputTokens": 0,
+    }
+    _capture(monkeypatch, _reply(usage=usage))
+    assert "input_token_details" not in _model().invoke("hi").usage_metadata
+
+
+def test_missing_usage_leaves_usage_metadata_unset(monkeypatch):
+    _capture(monkeypatch, _reply(usage=None))
+    assert _model().invoke("hi").usage_metadata is None
+
+
+def test_usage_recorder_sees_the_call(monkeypatch):
+    usage = {"inputTokens": 443, "outputTokens": 58, "totalTokens": 501}
+    _capture(monkeypatch, _reply(usage=usage))
+    recorder = UsageRecorder("huit_bedrock_converse", "fallback-name")
+    _model().invoke("hi", config={"callbacks": [recorder]})
+    entry = recorder.snapshot()["by_model"][0]
+    assert (entry["model"], entry["calls"], entry["unreported_calls"]) == (MODEL, 1, 0)
+    assert (entry["input_tokens"], entry["output_tokens"]) == (443, 58)
+
+
+# The four messages HUIT returned for an over-long prompt on 2026-12-15
+# (overflow_probe.json in the trial's evidence folder), one per vendor.
+OVERFLOW_MESSAGES = [
+    "The model returned the following errors: prompt is too long: "
+    "4200065 tokens > 1000000 maximum",
+    "The model returned the following errors: ErrorEvent { error: APIError { type: "
+    '"BadRequestError", code: Some(400), message: "This model\'s maximum context '
+    "length is 262144 tokens. However, you requested 10 output tokens",
+    "The model returned the following errors: Input Tokens Exceeded: Number of input "
+    "tokens exceeds maximum length. Please update the input to try again.",
+    "Input is too long for requested model.",
+]
+
+
+def _error(status, message):
+    return _Response({"message": message}, status=status)
+
+
+@pytest.mark.parametrize("message", OVERFLOW_MESSAGES)
+def test_over_long_prompt_raises_what_the_agent_recognises(monkeypatch, message):
+    calls = _capture(monkeypatch, _error(400, message))
+    with pytest.raises(mod.HuitBedrockContextOverflowError) as raised:
+        _model().invoke("hi")
+    assert BaseReActAgent._is_context_overflow_error(raised.value)
+    assert len(calls) == 1
+
+
+def test_throttle_then_success_retries(monkeypatch):
+    sleeps = []
+    monkeypatch.setattr(mod.time, "sleep", sleeps.append)
+    calls = _capture(monkeypatch, _error(429, "Too many requests"), _reply())
+    assert _model().invoke("hi").content == "hello"
+    assert len(calls) == 2
+    assert len(sleeps) == 1
+
+
+def test_persistent_throttling_gives_up_after_max_retries(monkeypatch):
+    monkeypatch.setattr(mod.time, "sleep", lambda _: None)
+    calls = _capture(monkeypatch, _error(429, "Too many requests"))
+    with pytest.raises(RuntimeError, match="429"):
+        _model(max_retries=2).invoke("hi")
+    assert len(calls) == 3
+
+
+@pytest.mark.parametrize("status", [500, 502, 503, 504])
+def test_transient_server_errors_are_retried(monkeypatch, status):
+    monkeypatch.setattr(mod.time, "sleep", lambda _: None)
+    calls = _capture(monkeypatch, _error(status, "upstream"), _reply())
+    _model().invoke("hi")
+    assert len(calls) == 2
+
+
+def test_other_client_error_is_not_retried_and_is_truncated(monkeypatch):
+    monkeypatch.setattr(mod.time, "sleep", lambda _: None)
+    calls = _capture(monkeypatch, _error(400, "x" * 2000))
+    with pytest.raises(RuntimeError) as raised:
+        _model().invoke("hi")
+    assert not isinstance(raised.value, mod.HuitBedrockContextOverflowError)
+    assert len(calls) == 1
+    assert "HTTP 400" in str(raised.value)
+    assert len(str(raised.value)) < 700
+
+
+def test_the_key_never_appears_in_an_error_or_repr(monkeypatch):
+    monkeypatch.setattr(mod.time, "sleep", lambda _: None)
+    _capture(monkeypatch, _error(403, f"denied for {KEY}"))
+    with pytest.raises(RuntimeError) as raised:
+        _model(max_retries=0).invoke("hi")
+    assert KEY not in str(raised.value)
+    assert KEY not in repr(_model())
