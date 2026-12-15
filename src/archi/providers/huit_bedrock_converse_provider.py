@@ -70,7 +70,39 @@ DEFAULT_HUIT_BEDROCK_CONVERSE_BASE_URL = (
 )
 API_KEY_ENV = "HUIT_API_KEY"
 
-DEFAULT_HUIT_BEDROCK_CONVERSE_MODELS: List[ModelInfo] = []
+
+def _model(model_id: str, display_name: str, context_window: int) -> ModelInfo:
+    return ModelInfo(
+        id=model_id,
+        name=model_id,
+        display_name=f"{display_name} (HUIT Bedrock Converse)",
+        context_window=context_window,
+        supports_tools=True,
+        supports_streaming=False,
+        supports_vision=False,
+    )
+
+
+# The six models of the 2026-12 hosted-model trial. Context windows are what the proxy
+# itself reported or accepted on 2026-12-15 (overflow_probe.json and
+# overflow_probe_2.json in the hosted-model-screen-2026-12 evidence folder), not figures
+# from a model card:
+#   Haiku 5.5           rejected with "... > 1000000 maximum"
+#   Nemotron 3 Super    rejected with "maximum context length is 131072 tokens"
+#   Nemotron 3 Nano     rejected with "maximum context length is 262144 tokens"
+#   Mistral Large 3     rejected with "maximum context length is 262144 tokens"
+#   Nova 2 Lite         accepted 300,050 input tokens and rejected 1.4M without naming
+#                       its limit, so 300,000 is the largest size known to work
+#   Sonnet 5.5          not probed; Anthropic's published window, the same as Haiku 5.5
+# A deployment can declare its own with `context_editing.context_windows`.
+DEFAULT_HUIT_BEDROCK_CONVERSE_MODELS: List[ModelInfo] = [
+    _model("us.anthropic.claude-haiku-5-5", "Claude Haiku 5.5", 1_000_000),
+    _model("us.anthropic.claude-sonnet-5-5", "Claude Sonnet 5.5", 1_000_000),
+    _model("nvidia.nemotron-super-3-120b", "Nemotron 3 Super", 131_072),
+    _model("nvidia.nemotron-nano-3-30b", "Nemotron 3 Nano", 262_144),
+    _model("mistral.mistral-large-3-675b-instruct", "Mistral Large 3", 262_144),
+    _model("us.amazon.nova-2-lite-v1:0", "Nova 2 Lite", 300_000),
+]
 
 # Where a reply's raw content blocks are kept on the returned message, so a reasoning
 # block (which carries a signature) can be sent back exactly as it arrived.

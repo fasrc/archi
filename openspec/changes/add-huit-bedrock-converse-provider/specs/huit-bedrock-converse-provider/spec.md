@@ -211,17 +211,13 @@ contain the API key.
 
 ### Requirement: Deployment and benchmark wiring recognise the provider
 The system SHALL require the `HUIT_API_KEY` secret when a benchmark config names
-`huit_bedrock_converse` as its answering provider, and SHALL record the provider, model and
-base URL in the benchmark's answering-model identity.
+`huit_bedrock_converse` as its answering provider, and SHALL list the trial's pilot models
+with a context window each.
 
 #### Scenario: Secret is required
 - **WHEN** a benchmark config sets `services.benchmarking.provider: huit_bedrock_converse`
 - **THEN** the required model secrets include `HUIT_API_KEY`
 
-#### Scenario: Identity carries the base URL
-- **WHEN** the benchmark resolves the answering-model identity for that provider
-- **THEN** the identity's `base_url` is the configured base URL, or the HUIT default when none is configured
-
 #### Scenario: Pilot models are listed as tool-capable
 - **WHEN** `list_models()` is called on the default provider
-- **THEN** each of the six pilot model ids is present with `supports_tools` true and `supports_streaming` false
+- **THEN** each of the six pilot model ids is present with `supports_tools` true, `supports_streaming` false and a positive context window

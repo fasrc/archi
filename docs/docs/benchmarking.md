@@ -820,6 +820,32 @@ Each run record carries `ragas_judge_identity_effective`, or `null` when no judg
 
 In a sweep, arms whose identities differ in any field are not ranked: every `rank` in the leaderboard is `null` and the difference is listed under `judge_identity` in `shared_context.warnings`. The comparison uses canonical JSON, so `temperature: 0` and `temperature: 0.0` are equal. Result files written before #618 have no identity and still rank. Result files written between #618 and #732 keep the four-field record.
 
+#### Answering with a Bedrock model: `huit_bedrock_converse`
+
+To benchmark a Bedrock model as the system under test, name the Converse provider and a
+Bedrock model id, and give the provider a block under `services.chat_app.providers`:
+
+```yaml
+services:
+  benchmarking:
+    provider: huit_bedrock_converse
+    model: nvidia.nemotron-nano-3-30b
+  chat_app:
+    providers:
+      huit_bedrock_converse:
+        enabled: true
+        extra_kwargs:
+          max_tokens: 4096
+```
+
+`archi evaluate` then requires the `HUIT_API_KEY` secret, as it does for a `huit_bedrock`
+judge. Do not set `temperature` for Claude Haiku 5.5 or Sonnet 5.5: they reject it, so those
+arms answer at the model's default sampling. Say so when comparing them with an arm that
+ran at a set temperature.
+
+The result file does not yet store the answering model's token counts (only `judge_usage`).
+The provider reports them on every reply, so they are visible in traces.
+
 #### Tool calling and structured output on `huit_bedrock`
 
 The provider supports **bound tools for a single request-and-response round**, which is
@@ -830,7 +856,8 @@ this provider at all. RAGAS never hit that limit because it parses judge output 
 
 Two limits are deliberate and worth knowing:
 
-- **Multi-turn tool loops do not work yet.** An assistant turn is serialized back to the
+- **Multi-turn tool loops do not work on this provider.** Use `huit_bedrock_converse`
+  (above) to run the agent on a Bedrock model. Here, an assistant turn is serialized back to the
   proxy as plain text, so an `AIMessage` carrying `tool_calls` loses its `tool_use` blocks
   and the following `tool_result` references an id the proxy cannot match. Single-shot
   structured output is unaffected; an agent tool loop is not.

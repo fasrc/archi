@@ -14,7 +14,7 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, Tool
 from pydantic import BaseModel
 
 from src.archi.pipelines.agents.base_react import BaseReActAgent
-from src.archi.providers import get_provider
+from src.archi.providers import get_provider, get_provider_by_name
 from src.archi.providers import huit_bedrock_converse_provider as mod
 from src.archi.providers.base import ProviderConfig, ProviderType
 from src.archi.providers.huit_bedrock_converse_provider import (
@@ -707,3 +707,36 @@ def test_the_key_never_appears_in_an_error_or_repr(monkeypatch):
         _model(max_retries=0).invoke("hi")
     assert KEY not in str(raised.value)
     assert KEY not in repr(_model())
+
+
+# --- 9. wiring ------------------------------------------------------------------------
+
+PILOT_MODELS = [
+    "us.anthropic.claude-haiku-5-5",
+    "us.anthropic.claude-sonnet-5-5",
+    "nvidia.nemotron-super-3-120b",
+    "nvidia.nemotron-nano-3-30b",
+    "mistral.mistral-large-3-675b-instruct",
+    "us.amazon.nova-2-lite-v1:0",
+]
+
+
+def test_resolves_by_display_name_helper(monkeypatch):
+    monkeypatch.setenv("HUIT_API_KEY", KEY)
+    provider = get_provider_by_name("huit_bedrock_converse", use_cache=False)
+    assert isinstance(provider, HuitBedrockConverseProvider)
+
+
+def test_pilot_models_are_listed_as_tool_capable_and_not_streaming(monkeypatch):
+    monkeypatch.setenv("HUIT_API_KEY", KEY)
+    models = {m.id: m for m in HuitBedrockConverseProvider().list_models()}
+    for model_id in PILOT_MODELS:
+        assert models[model_id].supports_tools is True
+        assert models[model_id].supports_streaming is False
+        assert models[model_id].context_window > 0
+
+
+def test_an_empty_config_model_list_falls_back_to_the_defaults():
+    provider = _provider()
+    provider.config.models = []
+    assert [m.id for m in provider.list_models()] == PILOT_MODELS

@@ -73,18 +73,18 @@ Standing rules:
 
 ## 9. Wiring outside the module
 
-- [ ] 9.1 Test (with the existing secrets-manager tests, or a new small module if none cover this scan): a config with `services.benchmarking.provider: huit_bedrock_converse` adds `HUIT_API_KEY` to the required model secrets. Edit the match at `src/cli/managers/secrets_manager.py:142`.
-- [ ] 9.2 Test: the benchmark's answering-model identity for `huit_bedrock_converse` carries the configured base URL, or the HUIT default. Add the name to the `huit_bedrock` case at `src/bin/service_benchmark.py:265`.
-- [ ] 9.3 Test: `get_provider_by_name("huit_bedrock_converse")` resolves; add the name-map entries in `providers/__init__.py`.
-- [ ] 9.4 Fill `DEFAULT_HUIT_BEDROCK_CONVERSE_MODELS` with the six pilot ids (`supports_tools=True`, `supports_streaming=False`); take each context window and output limit from the model's AWS model card and cite the card in a comment. Test: all six are listed and tool-capable.
-- [ ] 9.5 Run `black-seam-scout` on the three edited existing files before editing; if black would reflow untouched lines in one, route the edit through a helper in the new module instead.
-- [ ] 9.6 Gate, commit.
+- [x] 9.1 Test (with the existing secrets-manager tests, or a new small module if none cover this scan): a config with `services.benchmarking.provider: huit_bedrock_converse` adds `HUIT_API_KEY` to the required model secrets. Edit the match at `src/cli/managers/secrets_manager.py:142`.
+- [x] 9.2 Dropped, with the design corrected: `src/bin/service_benchmark.py:265` is the judge's identity (`ragas_judge_effective_identity`), not the answering model's, so no edit belongs there.
+- [x] 9.3 Test: `get_provider_by_name("huit_bedrock_converse")` resolves. It does so through the enum fallback, so no name-map entry was added.
+- [x] 9.4 Fill `DEFAULT_HUIT_BEDROCK_CONVERSE_MODELS` with the six pilot ids (`supports_tools=True`, `supports_streaming=False`); take each context window from what the proxy reported or accepted in the overflow probe and cite it in a comment (Sonnet 5.5, not probed, takes Anthropic's published window). Test: all six are listed and tool-capable.
+- [x] 9.5 Checked `black --check` and `isort --check` on the edited existing files before editing: all were already clean, so in-place edits are safe.
+- [x] 9.6 Gate, commit.
 
 ## 10. Docs
 
-- [ ] 10.1 `docs/docs/models_providers.md`: add the provider, its config block (`base_url`, `models`, `extra_kwargs`), the one-line rule for which HUIT provider to use, that sampling is opt-in and Claude 5.5 rejects `temperature`, and that it does not stream.
-- [ ] 10.2 `docs/docs/benchmarking.md`: how to name it as a benchmark's answering provider, and that `HUIT_API_KEY` is then required.
-- [ ] 10.3 Gate, commit.
+- [x] 10.1 `docs/docs/models_providers.md`: add the provider, its config block (`base_url`, `models`, `extra_kwargs`), the one-line rule for which HUIT provider to use, that sampling is opt-in and Claude 5.5 rejects `temperature`, and that it does not stream.
+- [x] 10.2 `docs/docs/benchmarking.md`: how to name it as a benchmark's answering provider, and that `HUIT_API_KEY` is then required.
+- [x] 10.3 Gate, commit.
 
 ## 11. Live smoke test through the real agent loop
 

@@ -91,7 +91,7 @@ truthful and makes a trial arm's route readable from its config.
 `huit_bedrock` and their recorded judge identity includes the provider; moving them to a
 different API is a judge change, which is its own decision and not needed here.
 
-The cost is four small wiring edits outside the new module (Decision 9).
+The cost is a few small wiring edits outside the new module (Decision 9).
 
 ### 2. Raw `requests`, no AWS SDK
 
@@ -224,18 +224,24 @@ A reply with no usage object leaves `usage_metadata` unset rather than writing z
 | Place | Edit | Why |
 |---|---|---|
 | `providers/base.py` | add the enum member | name resolves |
-| `providers/__init__.py` | register the class; `HUIT_API_KEY` in the key-default map; `"huit_bedrock_converse"` and `"converse"` in the name map | key loads from env for a custom config |
+| `providers/__init__.py` | register the class; `HUIT_API_KEY` in the key-default map | key loads from env for a custom config |
 | `cli/managers/secrets_manager.py:142` | match either HUIT provider name | otherwise the benchmark container gets no `HUIT_API_KEY` secret |
-| `bin/service_benchmark.py:265` | add the name to the `huit_bedrock` case | the artifact records the base URL in the answering model's identity |
 
-The two `match`/`in` edits are one token each; their tests live with the existing tests for
-those modules. No template change: `services.chat_app.providers.<name>` already passes any
+Corrected during implementation: an earlier draft also edited the `match` at
+`bin/service_benchmark.py:265`. That function is `ragas_judge_effective_identity`; it
+records the **judge's** identity from `evaluator_provider`, not the answering model's, and
+using Converse as a judge is a non-goal. The answering provider and model are already
+recorded in the artifact's `running_configuration`. `get_provider_by_name` also resolves
+the new name without a name-map entry, because it falls back to the enum value.
+
+The secrets edit is one expression; its test lives with the existing secrets-scan tests. No template change: `services.chat_app.providers.<name>` already passes any
 provider block through to `_build_provider_config`, which is how `extra_kwargs`
 (`temperature`, `max_tokens`, `request_timeout`, `max_retries`) reach the provider.
 
 Model list: `DEFAULT_HUIT_BEDROCK_CONVERSE_MODELS` names the six pilot ids with
-`supports_tools=True`, `supports_streaming=False`. Context windows are filled from each
-model's AWS model card at implementation time. A config's `models` list overrides the
+`supports_tools=True`, `supports_streaming=False`. Context windows are the ones the proxy
+itself reported or accepted in the 2026-12-15 overflow probe (stronger evidence than a
+model card); Sonnet 5.5 was not probed and takes Anthropic's published window. A config's `models` list overrides the
 defaults, and `context_editing.context_windows` remains the operator's way to declare a
 window for any id.
 

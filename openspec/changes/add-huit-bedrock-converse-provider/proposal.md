@@ -51,8 +51,8 @@ pilot models on 2026-12-11.
 - **Failures the agent already knows how to handle keep working:** an over-long prompt raises
   an error the agent's existing overflow check recognises, and throttling is retried a
   bounded number of times.
-- **Wiring for the new name:** provider enum and registry, the `HUIT_API_KEY` default, the
-  deploy-time secrets scan, and the benchmark's provider identity.
+- **Wiring for the new name:** provider enum and registry, the `HUIT_API_KEY` default, and
+  the deploy-time secrets scan.
 - **A live smoke script** that runs each pilot model through archi's real agent loop with the
   forced first search on. Unit tests fake the transport and cannot catch a history-shape
   rejection; this can.
@@ -86,9 +86,8 @@ unaffected.
   `tests/unit/test_huit_bedrock_converse_provider.py`,
   `scripts/benchmarking/converse_agent_smoke.py`.
 - **Edited code (small, each with a test):** `src/archi/providers/base.py` (enum),
-  `src/archi/providers/__init__.py` (registry, key default, name map),
-  `src/cli/managers/secrets_manager.py` (secrets scan), `src/bin/service_benchmark.py`
-  (provider identity).
+  `src/archi/providers/__init__.py` (registry, key default),
+  `src/cli/managers/secrets_manager.py` (secrets scan).
 - **Docs:** the providers section of the user guide and `docs/docs/benchmarking.md`.
 - **Config:** a benchmark or deployment opts in with `provider: huit_bedrock_converse` and a
   `services.chat_app.providers.huit_bedrock_converse` block. No default changes; nothing
