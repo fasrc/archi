@@ -112,7 +112,7 @@ services:
           # temperature: 0.3      # sent only when set, see below
           # top_p: 0.9            # sent only when set
           # request_timeout: 120  # seconds
-          # max_retries: 4        # extra attempts on HTTP 429 and 5xx
+          # max_retries: 4        # extra attempts on HTTP 429, 5xx, timeouts, resets
 ```
 
 Required secret: `HUIT_API_KEY`

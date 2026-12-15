@@ -99,6 +99,19 @@ def test_reasoning_returned_but_not_sent_back_does_not_pass():
     assert not result["passed"]
 
 
+def test_reasoning_only_in_the_last_reply_has_nothing_to_send_back():
+    result = smoke.evaluate(
+        [
+            _exchange([TOOL_USE]),
+            _exchange([REASONING, {"text": "answer"}], messages=_replayed([TOOL_USE])),
+        ],
+        "answer",
+        None,
+    )
+    assert result["checks"]["reasoning_sent_back"]
+    assert result["passed"]
+
+
 def test_reasoning_sent_back_passes():
     result = smoke.evaluate(
         [

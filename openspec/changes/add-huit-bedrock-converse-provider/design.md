@@ -141,8 +141,9 @@ conversation; a modified or missing block can fail the request.
   `AIMessage.additional_kwargs["converse_content"]`. Text blocks are joined into `content`;
   `toolUse` blocks become `tool_calls`; reasoning text goes nowhere else.
 - On the next request, an `AIMessage` with stored raw blocks is sent as those exact blocks
-  **if** the `toolUse` ids in them equal the ids in the message's `tool_calls` and the stored
-  text equals `content`. If anything edited the message in between (context editing replaces
+  **if** they hold a reasoning block (a reply without one is simply rebuilt), the `toolUse`
+  ids in them equal the ids in the message's `tool_calls` and the stored text equals
+  `content`. A blank text block the model returned is left out of the replay. If anything edited the message in between (context editing replaces
   old tool results, not assistant turns, but the check is cheap), the provider falls back to
   rebuilding from `content` and `tool_calls`, without the reasoning blocks.
 - Stored blocks from another model are not replayed: the stash records the model id, and a
@@ -155,7 +156,9 @@ such an edit, and also accepts the turn with reasoning removed, on both Claude m
 replay is the default and the rebuild is a working fallback. Anthropic documents that this
 check may be enforced per account, so a rejection here is a run-time signal to act on, not
 something to design around today: the provider's error for it carries Bedrock's message
-unchanged, and the smoke script (Decision 10) exercises exactly this sequence.
+unchanged. The direct probe is the evidence for the edited-history case. The smoke script
+(Decision 10) shows replay across real agent rounds, but its short run does not reach the
+context bound, so it does not repeat the edit.
 
 *Alternative considered:* put reasoning into `content` as typed parts. Rejected: every
 consumer of `content` in archi (the chat page, the benchmark answer, the judge bundle)
@@ -210,8 +213,9 @@ A reply with no usage object leaves `usage_metadata` unset rather than writing z
   graceful-degrade path runs with no agent edit. The exact wording per model is pinned from a
   live probe in the tasks, not from memory; the matcher is a short list of lowercase
   substrings in one constant.
-- **Throttling and transient failures:** HTTP 429, 500, 502, 503, 504 are retried with
-  exponential backoff, at most `max_retries` (default 4) extra attempts. A golden-set run
+- **Throttling and transient failures:** HTTP 429, 500, 502, 503, 504, a dropped
+  connection and a timeout are retried with exponential backoff, at most `max_retries`
+  (default 4) extra attempts. A golden-set run
   makes several hundred calls; one throttle must not cost a question.
 - **Everything else:** `RuntimeError` with the status and the first 500 characters of the
   body, the same shape `huit_bedrock` raises. The key is never interpolated.
@@ -275,8 +279,8 @@ history from LangChain messages; only the real loop exercises that.
   benchmark config keeps prompts under the window in normal operation.
 - **Retries hide sustained throttling and stretch a run** → retries are capped and each one
   logs a warning with the attempt number; the cap is configurable.
-- **`temperature` silently differs across arms** → the provider logs, once per model, which
-  sampling parameters it is sending; the trial plan records the difference.
+- **`temperature` silently differs across arms** → sampling is whatever the arm's config
+  sets and nothing else, so the config is the record; the trial plan states the difference.
 - **No streaming makes the chat page feel slower on these models** → accepted for the trial;
   `/converse-stream` is a follow-up if one of these models is adopted for dev chat.
 - **Two HUIT providers confuse operators** → the docs state the rule in one line: `huit_bedrock`

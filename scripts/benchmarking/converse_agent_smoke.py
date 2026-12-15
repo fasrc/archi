@@ -10,8 +10,9 @@ the real agent, with the context bound on, twice for each model given:
               when no request failed and the answer is not empty.
   own-search  the forced search is off, so the model has to search for itself. Passes
               when, in addition, the model issued a tool call, was called again after
-              that call's result, and (for a model that returned reasoning blocks) a
-              reasoning block was present in a later request, i.e. it was sent back.
+              that call's result, and (for a model that returned reasoning blocks
+              before its last reply) a reasoning block was present in a later request,
+              i.e. it was sent back.
 
 The second pass exists because a model may answer straight from the forced search, and
 then no turn the model wrote is ever sent back: the replay path would go untested.
@@ -70,7 +71,8 @@ def evaluate(
     ]
     reply_kinds = [_kinds(blocks) for blocks in replies]
     tool_rounds = [i for i, kinds in enumerate(reply_kinds) if "toolUse" in kinds]
-    reasoning_returned = any("reasoningContent" in kinds for kinds in reply_kinds)
+    # Reasoning in the last reply has no later request to be sent back in.
+    reasoning_returned = any("reasoningContent" in kinds for kinds in reply_kinds[:-1])
     reasoning_replayed = any(
         "reasoningContent" in _kinds(turn.get("content") or [])
         for e in exchanges

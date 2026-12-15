@@ -10,6 +10,7 @@ Every test fakes the transport. Nothing here calls HUIT.
 import json
 
 import pytest
+import requests
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from pydantic import BaseModel
 
@@ -740,3 +741,86 @@ def test_an_empty_config_model_list_falls_back_to_the_defaults():
     provider = _provider()
     provider.config.models = []
     assert [m.id for m in provider.list_models()] == PILOT_MODELS
+
+
+# --- review follow-ups ---------------------------------------------------------------
+
+
+def test_replayed_blocks_never_carry_a_blank_text_block(monkeypatch):
+    """A model may return an empty text block beside its tool request.
+
+    Replaying it verbatim would send the one thing Claude rejects.
+    """
+    calls = _capture(
+        monkeypatch,
+        _reply([REASONING, {"text": ""}, _tool_use("t1")], stop="tool_use"),
+        _reply([{"text": "done"}]),
+    )
+    model = _model().bind_tools([SEARCH_TOOL])
+    message = model.invoke("q")
+    model.invoke(
+        [
+            HumanMessage(content="q"),
+            message,
+            ToolMessage(content="r", tool_call_id="t1"),
+        ]
+    )
+    assert calls[1]["body"]["messages"][1]["content"] == [REASONING, _tool_use("t1")]
+
+
+def test_a_reply_without_reasoning_is_rebuilt_not_replayed(monkeypatch):
+    """Replay exists for signed reasoning; without any, the rebuild path is used."""
+    calls = _capture(
+        monkeypatch,
+        _reply([{"text": "  "}, _tool_use("t1")], stop="tool_use"),
+        _reply([{"text": "done"}]),
+    )
+    model = _model().bind_tools([SEARCH_TOOL])
+    message = model.invoke("q")
+    model.invoke(
+        [
+            HumanMessage(content="q"),
+            message,
+            ToolMessage(content="r", tool_call_id="t1"),
+        ]
+    )
+    assert calls[1]["body"]["messages"][1]["content"] == [_tool_use("t1")]
+
+
+def test_stream_falls_back_to_one_whole_reply(monkeypatch):
+    calls = _capture(monkeypatch, _reply([{"text": "whole answer"}]))
+    chunks = list(_model().stream("hi"))
+    assert "".join(chunk.content for chunk in chunks) == "whole answer"
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize(
+    "failure", [requests.ConnectionError("reset"), requests.Timeout("slow")]
+)
+def test_a_network_failure_is_retried(monkeypatch, failure):
+    monkeypatch.setattr(mod.time, "sleep", lambda _: None)
+    attempts = []
+
+    def flaky_post(url, headers=None, data=None, timeout=None):
+        attempts.append(url)
+        if len(attempts) == 1:
+            raise failure
+        return _Response(_reply())
+
+    monkeypatch.setattr(mod.requests, "post", flaky_post)
+    assert _model().invoke("hi").content == "hello"
+    assert len(attempts) == 2
+
+
+def test_a_persistent_network_failure_is_raised_after_max_retries(monkeypatch):
+    monkeypatch.setattr(mod.time, "sleep", lambda _: None)
+    attempts = []
+
+    def dead_post(url, headers=None, data=None, timeout=None):
+        attempts.append(url)
+        raise requests.ConnectionError("reset")
+
+    monkeypatch.setattr(mod.requests, "post", dead_post)
+    with pytest.raises(requests.ConnectionError):
+        _model(max_retries=1).invoke("hi")
+    assert len(attempts) == 2

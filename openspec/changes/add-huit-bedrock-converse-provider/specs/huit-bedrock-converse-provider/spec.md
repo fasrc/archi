@@ -137,6 +137,14 @@ modified.
 - **WHEN** an earlier tool message's content is replaced before a returned message is sent back unmodified
 - **THEN** the returned message's assistant turn still equals its stored content blocks exactly
 
+#### Scenario: Blank text in a stored reply is not sent back
+- **WHEN** a reply holds a reasoning block, an empty text block and a `toolUse` block, and that message is sent back unmodified
+- **THEN** its assistant turn holds the reasoning block and the `toolUse` block, and no text block
+
+#### Scenario: Reply without reasoning is rebuilt
+- **WHEN** a returned message whose stored blocks hold no reasoning block is sent back
+- **THEN** its assistant turn is rebuilt from the message's content and tool calls
+
 #### Scenario: Edited message falls back to a rebuild
 - **WHEN** a returned message's tool calls or content were changed before it is sent back
 - **THEN** the assistant turn is rebuilt from the message's content and tool calls, without reasoning blocks
@@ -200,6 +208,10 @@ contain the API key.
 #### Scenario: Throttling persists
 - **WHEN** the proxy returns HTTP 429 on every attempt with `max_retries: 2`
 - **THEN** three requests are sent and an error naming status 429 is raised
+
+#### Scenario: Dropped connection then success
+- **WHEN** the first attempt raises a connection error or a timeout and the second returns HTTP 200
+- **THEN** two requests are sent and the reply is returned
 
 #### Scenario: Other client error is not retried
 - **WHEN** the proxy returns HTTP 400 with a message that is not a too-long message

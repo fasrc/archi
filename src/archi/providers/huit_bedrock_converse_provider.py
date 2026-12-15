@@ -206,6 +206,11 @@ def _replayable_blocks(
     They may when the same model produced them and nothing has edited the message
     since: its tool call ids and its text still equal what the blocks hold. Otherwise
     the turn is rebuilt from the message, without reasoning blocks.
+
+    Replay exists for reasoning blocks, which carry a signature and cannot be
+    rebuilt. A reply without one takes the rebuild path, and a blank text block the
+    model returned is dropped from a replayed list: it is the one block Claude
+    rejects, and it is not part of what was signed.
     """
     stash = (message.additional_kwargs or {}).get(STASH_KEY)
     if not isinstance(stash, dict) or not model_id:
@@ -213,13 +218,15 @@ def _replayable_blocks(
     blocks = stash.get("blocks")
     if stash.get("model_id") != model_id or not isinstance(blocks, list):
         return None
+    if not any("reasoningContent" in b for b in blocks):
+        return None
     stored_ids = [b["toolUse"].get("toolUseId") for b in blocks if "toolUse" in b]
     stored_text = "".join(b["text"] for b in blocks if "text" in b)
     if stored_ids != [call.get("id") for call in message.tool_calls or []]:
         return None
     if stored_text != _text_of(message.content):
         return None
-    return blocks
+    return [b for b in blocks if "text" not in b or b["text"].strip()]
 
 
 def _assistant_turn(
@@ -484,31 +491,45 @@ class HuitBedrockConverseChat(BaseChatModel):
         return ChatResult(generations=[ChatGeneration(message=message)])
 
     def _post(self, body: Dict[str, Any]) -> Dict[str, Any]:
-        """POST one Converse request, retrying throttled and transient failures."""
+        """POST one Converse request, retrying throttled and transient failures.
+
+        A dropped connection or a timeout is retried on the same budget as a
+        throttle: a golden-set run makes several hundred calls, and one reset must
+        not cost a question.
+        """
         url = f"{self.base_url.rstrip('/')}/model/{self.model_id}/converse"
         headers = {"x-api-key": self.api_key, "Content-Type": "application/json"}
         data = json.dumps(body)
         attempt = 0
         while True:
-            response = requests.post(
-                url, headers=headers, data=data, timeout=self.request_timeout
-            )
-            if response.status_code == 200:
-                return response.json()
-            if response.status_code in RETRY_STATUSES and attempt < self.max_retries:
-                delay = min(2.0**attempt, MAX_BACKOFF_SECONDS)
-                attempt += 1
-                logger.warning(
-                    "HUIT Bedrock Converse HTTP %s for %s; retry %d of %d in %.0fs",
-                    response.status_code,
-                    self.model_id,
-                    attempt,
-                    self.max_retries,
-                    delay,
+            try:
+                response = requests.post(
+                    url, headers=headers, data=data, timeout=self.request_timeout
                 )
-                time.sleep(delay)
-                continue
-            raise self._error(response)
+            except (requests.ConnectionError, requests.Timeout) as exc:
+                if attempt >= self.max_retries:
+                    raise
+                problem = type(exc).__name__
+            else:
+                if response.status_code == 200:
+                    return response.json()
+                if (
+                    response.status_code not in RETRY_STATUSES
+                    or attempt >= self.max_retries
+                ):
+                    raise self._error(response)
+                problem = f"HTTP {response.status_code}"
+            delay = min(2.0**attempt, MAX_BACKOFF_SECONDS)
+            attempt += 1
+            logger.warning(
+                "HUIT Bedrock Converse %s for %s; retry %d of %d in %.0fs",
+                problem,
+                self.model_id,
+                attempt,
+                self.max_retries,
+                delay,
+            )
+            time.sleep(delay)
 
     def _error(self, response: Any) -> RuntimeError:
         """The exception for a failed response. Never carries the key."""
