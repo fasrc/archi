@@ -250,12 +250,14 @@ window for any id.
 `scripts/benchmarking/converse_agent_smoke.py --model <id> [--model ...]` builds the real
 `fasrc-docs` agent with `default_provider="huit_bedrock_converse"`, asks one fixed question
 against whatever retrieval stack is configured, and prints per model: rounds, tool calls,
-stop reason, reply block kinds, token counts, and pass/fail. The forced first search alone
+stop reasons, reply block kinds, token counts, and pass/fail. The forced first search alone
 proves little, because the model can answer on its first call and no model-written turn is
-ever sent back. So the script's prompt tells the model to search once more itself, and a pass
-needs: at least one tool call issued by the model, a further model call after that tool's
-result, a non-empty final answer, and no HTTP 400. For the two Claude ids it also needs a
-`reasoningContent` block to have been replayed in a later request. It is not a unit test and is not run by the gate. It exists because
+ever sent back (asking the model in the question to search again did not reliably change
+that). So each model runs twice. The `forced` pass keeps the forced search on and needs a
+non-empty answer with no failed request: it proves archi's own forced turn is accepted. The
+`own-search` pass turns the forced search off and also needs a tool call issued by the
+model, a further model call after that tool's result, and, for a model that returned
+reasoning, a `reasoningContent` block present in a later request. It is not a unit test and is not run by the gate. It exists because
 the 2026-12-11 tool test replayed the model's own raw reply, while the provider rebuilds
 history from LangChain messages; only the real loop exercises that.
 
