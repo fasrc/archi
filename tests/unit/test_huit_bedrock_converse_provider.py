@@ -11,6 +11,7 @@ import json
 
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+from pydantic import BaseModel
 
 from src.archi.providers import get_provider
 from src.archi.providers import huit_bedrock_converse_provider as mod
@@ -174,3 +175,238 @@ def test_list_form_content_is_flattened_to_one_text_block():
         ]
     )
     assert turns == [{"role": "user", "content": [{"text": "How do I request a GPU?"}]}]
+
+
+# --- 3. tools out, tool calls in ------------------------------------------------
+
+SEARCH_TOOL = {
+    "title": "search_docs",
+    "description": "Search the docs.",
+    "type": "object",
+    "properties": {"query": {"type": "string"}},
+    "required": ["query"],
+}
+
+
+class SearchArgs(BaseModel):
+    """Search the docs."""
+
+    query: str
+
+
+def _tool_use(tool_id="t1", name="search_docs", query="gpu"):
+    return {"toolUse": {"toolUseId": tool_id, "name": name, "input": {"query": query}}}
+
+
+@pytest.mark.parametrize("tool", [SEARCH_TOOL, SearchArgs])
+def test_bound_tool_arrives_as_a_tool_spec(monkeypatch, tool):
+    calls = _capture(monkeypatch)
+    _model().bind_tools([tool]).invoke("hi")
+
+    spec = calls[0]["body"]["toolConfig"]["tools"][0]["toolSpec"]
+    assert spec["name"] in ("search_docs", "SearchArgs")
+    assert spec["description"] == "Search the docs."
+    assert spec["inputSchema"]["json"]["properties"]["query"]["type"] == "string"
+    assert "parameters" not in spec
+
+
+@pytest.mark.parametrize(
+    "choice,expected",
+    [
+        ("auto", {"auto": {}}),
+        ("any", {"any": {}}),
+        ("search_docs", {"tool": {"name": "search_docs"}}),
+        ({"tool": {"name": "x"}}, {"tool": {"name": "x"}}),
+    ],
+)
+def test_tool_choice_mapping(monkeypatch, choice, expected):
+    calls = _capture(monkeypatch)
+    _model().bind_tools([SEARCH_TOOL], tool_choice=choice).invoke("hi")
+    assert calls[0]["body"]["toolConfig"]["toolChoice"] == expected
+
+
+def test_no_tool_choice_omits_the_key_and_unknown_keywords_are_tolerated(monkeypatch):
+    calls = _capture(monkeypatch)
+    # langchain-core's with_structured_output passes ls_structured_output_format.
+    _model().bind_tools(
+        [SEARCH_TOOL], ls_structured_output_format={"schema": SEARCH_TOOL}
+    ).invoke("hi")
+    assert "toolChoice" not in calls[0]["body"]["toolConfig"]
+
+
+def test_no_tools_bound_means_no_tool_config(monkeypatch):
+    calls = _capture(monkeypatch)
+    _model().invoke("hi")
+    assert "toolConfig" not in calls[0]["body"]
+
+
+def test_tool_request_becomes_a_tool_call(monkeypatch):
+    _capture(monkeypatch, _reply([_tool_use()], stop="tool_use"))
+    result = _model().bind_tools([SEARCH_TOOL]).invoke("hi")
+
+    assert result.content == ""
+    assert len(result.tool_calls) == 1
+    call = result.tool_calls[0]
+    assert (call["id"], call["name"], call["args"]) == (
+        "t1",
+        "search_docs",
+        {"query": "gpu"},
+    )
+
+
+def test_text_beside_a_tool_request_is_kept(monkeypatch):
+    _capture(monkeypatch, _reply([{"text": "Searching."}, _tool_use()]))
+    result = _model().bind_tools([SEARCH_TOOL]).invoke("hi")
+    assert result.content == "Searching."
+    assert len(result.tool_calls) == 1
+
+
+# --- 4. multi-round history rules ------------------------------------------------
+
+
+def _ai_call(*ids, content=""):
+    return AIMessage(
+        content=content,
+        tool_calls=[
+            {"name": "search_docs", "args": {"query": "gpu"}, "id": i} for i in ids
+        ],
+    )
+
+
+def _kinds(turn):
+    return [next(iter(block)) for block in turn["content"]]
+
+
+def test_second_round_carries_the_request_and_its_result():
+    _, turns = mod.build_converse_messages(
+        [
+            HumanMessage(content="q"),
+            _ai_call("t1"),
+            ToolMessage(content="Use --gres=gpu:1", tool_call_id="t1"),
+        ]
+    )
+    assert [t["role"] for t in turns] == ["user", "assistant", "user"]
+    assert turns[1]["content"] == [_tool_use("t1")]
+    assert turns[2]["content"] == [
+        {"toolResult": {"toolUseId": "t1", "content": [{"text": "Use --gres=gpu:1"}]}}
+    ]
+
+
+def test_forced_search_with_empty_text_emits_no_text_block():
+    forced = "forced_search_0123456789abcdef0123456789abcdef"
+    _, turns = mod.build_converse_messages(
+        [
+            HumanMessage(content="q"),
+            _ai_call(forced, content=""),
+            ToolMessage(content="r", tool_call_id=forced),
+        ]
+    )
+    assert _kinds(turns[1]) == ["toolUse"]
+
+
+def test_parallel_tool_results_share_one_user_turn_in_call_order():
+    _, turns = mod.build_converse_messages(
+        [
+            HumanMessage(content="q"),
+            _ai_call("a1", "a2"),
+            ToolMessage(content="r1", tool_call_id="a1"),
+            ToolMessage(content="r2", tool_call_id="a2"),
+        ]
+    )
+    assert len(turns) == 3
+    results = turns[2]["content"]
+    assert [b["toolResult"]["toolUseId"] for b in results] == ["a1", "a2"]
+
+
+def test_blank_tool_result_gets_placeholder_text():
+    _, turns = mod.build_converse_messages(
+        [
+            HumanMessage(content="q"),
+            _ai_call("t1"),
+            ToolMessage(content="", tool_call_id="t1"),
+        ]
+    )
+    text = turns[2]["content"][0]["toolResult"]["content"][0]["text"]
+    assert text.strip()
+
+
+def test_assistant_first_history_gets_a_leading_user_turn():
+    _, turns = mod.build_converse_messages(
+        [AIMessage(content="Summary so far."), HumanMessage(content="q")]
+    )
+    assert turns[0]["role"] == "user"
+    assert turns[0]["content"][0]["text"].strip()
+    assert turns[1] == {"role": "assistant", "content": [{"text": "Summary so far."}]}
+
+
+def test_assistant_message_with_nothing_to_send_emits_no_turn():
+    _, turns = mod.build_converse_messages(
+        [HumanMessage(content="q"), AIMessage(content="  "), HumanMessage(content="r")]
+    )
+    assert [t["role"] for t in turns] == ["user", "user"]
+
+
+def test_tool_result_whose_request_was_cropped_is_sent_as_text():
+    _, turns = mod.build_converse_messages(
+        [
+            ToolMessage(
+                content="orphan result", tool_call_id="gone", name="search_docs"
+            ),
+            HumanMessage(content="q"),
+        ]
+    )
+    assert all("toolResult" not in block for t in turns for block in t["content"])
+    assert turns[0]["role"] == "user"
+    assert "orphan result" in turns[0]["content"][0]["text"]
+
+
+def test_tool_request_whose_result_was_cropped_is_sent_as_text():
+    _, turns = mod.build_converse_messages(
+        [HumanMessage(content="q"), _ai_call("t1"), HumanMessage(content="next")]
+    )
+    assert all("toolUse" not in block for t in turns for block in t["content"])
+    assert "search_docs" in turns[1]["content"][0]["text"]
+
+
+def test_three_round_loop(monkeypatch):
+    calls = _capture(
+        monkeypatch,
+        _reply([_tool_use("t1", query="gpu")], stop="tool_use"),
+        _reply([_tool_use("t2", query="gres")], stop="tool_use"),
+        _reply([{"text": "Use --gres=gpu:1."}]),
+    )
+    model = _model().bind_tools([SEARCH_TOOL])
+    history = [HumanMessage(content="How do I request a GPU?")]
+    for _ in range(3):
+        reply = model.invoke(history)
+        history.append(reply)
+        for call in reply.tool_calls:
+            history.append(ToolMessage(content="passage", tool_call_id=call["id"]))
+
+    assert len(calls) == 3
+    first, second, third = (c["body"]["messages"] for c in calls)
+    assert second[: len(first)] == first
+    assert third[: len(second)] == second
+    assert history[-1].content == "Use --gres=gpu:1."
+
+
+# --- 5. tool history with no tools bound -----------------------------------------
+
+
+def test_tool_history_without_bound_tools_is_flattened_to_text(monkeypatch):
+    calls = _capture(monkeypatch)
+    _model().invoke(
+        [
+            HumanMessage(content="q"),
+            _ai_call("t1"),
+            ToolMessage(content="Use --gres=gpu:1", tool_call_id="t1"),
+            HumanMessage(content="Summarise."),
+        ]
+    )
+    body = calls[0]["body"]
+    assert "toolConfig" not in body
+    blocks = [block for turn in body["messages"] for block in turn["content"]]
+    assert all(set(block) == {"text"} for block in blocks)
+    joined = " ".join(block["text"] for block in blocks)
+    assert "search_docs" in joined and "gpu" in joined
+    assert "Use --gres=gpu:1" in joined

@@ -33,23 +33,23 @@ Standing rules:
 
 ## 3. Tools out, tool calls in
 
-- [ ] 3.1 Tests: a bound dict-schema tool and a bound Pydantic tool both arrive as `toolConfig.tools[].toolSpec` with `inputSchema.json`; `tool_choice` maps `"auto"`, `"any"`, a name and `None` as the spec says; unknown `bind_tools` keywords are tolerated; no tools bound means no `toolConfig`.
-- [ ] 3.2 Tests: a reply's `toolUse` block becomes one `tool_calls` entry (id, name, args); text beside it is kept as content.
-- [ ] 3.3 Implement `bind_tools`, the tool conversion (via `convert_to_openai_tool`), and the reply parser.
-- [ ] 3.4 Gate, commit.
+- [x] 3.1 Tests: a bound dict-schema tool and a bound Pydantic tool both arrive as `toolConfig.tools[].toolSpec` with `inputSchema.json`; `tool_choice` maps `"auto"`, `"any"`, a name and `None` as the spec says; unknown `bind_tools` keywords are tolerated; no tools bound means no `toolConfig`.
+- [x] 3.2 Tests: a reply's `toolUse` block becomes one `tool_calls` entry (id, name, args); text beside it is kept as content.
+- [x] 3.3 Implement `bind_tools`, the tool conversion (via `convert_to_openai_tool`), and the reply parser.
+- [x] 3.4 Gate, commit.
 
 ## 4. Multi-round history rules
 
-- [ ] 4.1 Tests, one per spec scenario: second round carries `toolUse` + matching `toolResult`; empty assistant text emits no text block; two tool messages after a two-call assistant turn merge into one user turn in call order; blank tool result gets placeholder text; assistant-first history gets a leading user turn; an assistant message with nothing to send emits no turn; a tool message with no matching call and a tool call with no result are each rendered as text.
-- [ ] 4.2 Test: three-round loop against a faked transport (tool request, tool request, answer); assert three requests, each extending the last, final content is the answer.
-- [ ] 4.3 Implement the rules in `build_converse_messages`.
-- [ ] 4.4 Gate, commit.
+- [x] 4.1 Tests, one per spec scenario: second round carries `toolUse` + matching `toolResult`; empty assistant text emits no text block; two tool messages after a two-call assistant turn merge into one user turn in call order; blank tool result gets placeholder text; assistant-first history gets a leading user turn; an assistant message with nothing to send emits no turn; a tool message with no matching call and a tool call with no result are each rendered as text.
+- [x] 4.2 Test: three-round loop against a faked transport (tool request, tool request, answer); assert three requests, each extending the last, final content is the answer.
+- [x] 4.3 Implement the rules in `build_converse_messages`.
+- [x] 4.4 Gate, commit.
 
 ## 5. Tool history with no tools bound
 
-- [ ] 5.1 Test: invoke with no tools on a history holding a tool call and its tool message; assert no `toolConfig`, no `toolUse`/`toolResult` blocks, and the tool name, args and result present as text.
-- [ ] 5.2 Implement the flatten path (a `flatten_tools` flag on the builder, set when no tools are bound).
-- [ ] 5.3 Gate, commit.
+- [x] 5.1 Test: invoke with no tools on a history holding a tool call and its tool message; assert no `toolConfig`, no `toolUse`/`toolResult` blocks, and the tool name, args and result present as text.
+- [x] 5.2 Implement the flatten path (a `flatten_tools` flag on the builder, set when no tools are bound).
+- [x] 5.3 Gate, commit.
 
 ## 6. Reasoning blocks
 
