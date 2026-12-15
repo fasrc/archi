@@ -91,11 +91,11 @@ Standing rules:
 - [x] 11.1 Write `scripts/benchmarking/converse_agent_smoke.py`: builds the `fasrc-docs` agent with `default_provider="huit_bedrock_converse"` and the given `--model` ids, with the trial's context bound (`keep: 1`) on, and asks one fixed question in two passes per model. `forced`: archi's forced first search on; passes on a non-empty answer with no failed request. `own-search`: forced search off; passes when the model also issued a tool call, was called again after its result, and (if it returned reasoning) a `reasoningContent` block was present in a later request body. Prints rounds, tool calls, reply block kinds, stop reasons and tokens; exits non-zero if any pass fails. The two-pass form replaced the single pass in the first draft: with the forced search on, most models answer on their first call, so no model-written turn is ever sent back. The verdict logic is unit-tested in `tests/unit/test_converse_agent_smoke_script.py`.
 - [x] 11.2 Ran it for the six pilot ids against the frozen reference stack (postgres 5434) on 2026-12-15. Output saved on the lab share under `bench-runs/hosted-model-screen-2026-12/`: `converse_agent_smoke-2026-12-15.json` and `converse_agent_smoke-2026-12-15-nemotron-nudged.json`.
 - [x] 11.3 No history-shape or reasoning-replay rejection on any model; no HTTP 400 in 16 passes. Claude Haiku 5.5 and Sonnet 5.5 replayed reasoning across three model calls. Both Nemotron models failed `own-search` with the default question because they answered from memory without calling the tool at all (one model call, no tool call): a model behaviour under the `fasrc-docs` prompt, not a provider defect. With the question telling them to search first, both passed (Super made three tool calls over four model calls). Trial runs keep the forced first search on, so they are not affected.
-- [ ] 11.4 Record the six results in the PR description and in the trial plan doc's test-plan item for the Converse provider.
+- [x] 11.4 Record the six results in the PR description and in the trial plan doc's test-plan item for the Converse provider.
 
 ## 12. Finish
 
-- [ ] 12.1 `openspec validate add-huit-bedrock-converse-provider --strict` passes.
-- [ ] 12.2 Full gate green on the branch tip; confirm `tests/unit/test_huit_bedrock_tool_calling.py` unchanged and passing.
-- [ ] 12.3 Ask before pushing; then `gh pr create --repo fasrc/archi --base dev`, print the PR URL, and post `@codex review`.
-- [ ] 12.4 File the follow-up issue: persist per-question answering-model usage in the benchmark result file (needed by the Bedrock and OpenRouter arms before the pilots).
+- [x] 12.1 `openspec validate add-huit-bedrock-converse-provider --strict` passes.
+- [x] 12.2 Full gate green on the branch tip; confirm `tests/unit/test_huit_bedrock_tool_calling.py` unchanged and passing.
+- [x] 12.3 Ask before pushing; then `gh pr create --repo fasrc/archi --base dev`, print the PR URL, and post `@codex review`.
+- [x] 12.4 File the follow-up issue: persist per-question answering-model usage in the benchmark result file (needed by the Bedrock and OpenRouter arms before the pilots).
