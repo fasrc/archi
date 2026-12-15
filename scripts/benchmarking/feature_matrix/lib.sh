@@ -202,10 +202,23 @@ fm__stop_child() { # $1 = the signal name
   # the wrapper cancels it with USR1 once the command is gone. It exits 3 once it has sent
   # KILL. The cancel handler removes its own sleep, so a command that ended in time leaves
   # no process behind.
+  # The cancel is only the fast path. A USR1 that arrives between the fork and the trap
+  # below is lost, and a command that dies at once makes the wrapper send it that early;
+  # the wrapper then waited out the whole grace period and reported a KILL that never
+  # happened. So the watchdog also looks once a second whether the command is still
+  # there, and exits 0 when it is gone. The wrapper reaps the command before it cancels,
+  # so a PID that still answers `kill -0` here is the command (or, for an instant, its
+  # zombie), and exit 3 is kept for a KILL that was really delivered.
   ( trap '' HUP INT TERM
     trap 'kill -KILL $(jobs -p) 2>/dev/null || true; exit 0' USR1
-    sleep "$grace" & wait $! || true
-    kill -KILL "$pid" 2>/dev/null || true; exit 3 ) &
+    n=0
+    while [ "$n" -lt "$grace" ]; do
+      kill -0 "$pid" 2>/dev/null || exit 0
+      sleep 1 & wait $! || true
+      n=$((n + 1))
+    done
+    kill -KILL "$pid" 2>/dev/null || exit 0
+    exit 3 ) &
   wd=$!
   # The signals are ignored now, so a second one does not interrupt this wait; the loop
   # stays for a caller that only trapped them (a wait that returns 128+N while the command

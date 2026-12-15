@@ -1720,5 +1720,18 @@ if [ "$OUT" = "-15 clean" ] && [ "$(grep -c '^ARGS:' "$T/mail.calls")" = 1 ] \
    && [ "$(ledger_rows)" = "$BEFORE" ]; then
   ok "a SIGTERM sent to the wrapper's PID at the launch is processed once the PID is known"; else notok "qa_arm self-signal at launch (launcher=$OUT: $(cat "$T/mail.calls" "$T/stderr"))"; fi
 
+# 131: the wrapper cancels the kill watchdog with USR1 once the command is gone. A USR1 that
+# reaches the watchdog before its trap exists is lost (seen as checks 121-123 hanging for
+# the whole grace period when the command died at once). `kill` drops every USR1 here, so
+# the cancel never arrives: the watchdog must notice by itself that the command is gone,
+# well inside the 10 s grace, and the fate must not read "killed after 10s".
+T0=$SECONDS
+OUT="$(FM_CHILD_GRACE=10 "$(command -v bash)" -c 'source "$1"
+  kill() { [ "$1" = -USR1 ] && return 0; builtin kill "$@"; }
+  sleep 30 & FM_CHILD_PID=$!; FM_CHILD_CMD="sleep 30"
+  fm__stop_child TERM; printf "%s\n" "$FM_CHILD_FAILED"' _ "$HERE/lib.sh" 2>"$T/stderr")" && RC=0 || RC=$?
+if [ "$RC" = 0 ] && [ $((SECONDS - T0)) -lt 5 ] && [ "$OUT" = "sleep 30 stopped by SIGTERM" ]; then
+  ok "a lost cancel does not hold the wrapper for the grace period or misreport the command's fate"; else notok "lost watchdog cancel (rc=$RC after $((SECONDS - T0))s: $OUT $(cat "$T/stderr"))"; fi
+
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" = 0 ]
