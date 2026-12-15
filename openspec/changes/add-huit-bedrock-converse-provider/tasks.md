@@ -20,16 +20,16 @@ Standing rules:
 
 ## 1. Skeleton: provider resolves and posts to /converse
 
-- [ ] 1.1 Test: `get_provider("huit_bedrock_converse")` with `HUIT_API_KEY` set returns a configured provider; `get_chat_model("nvidia.nemotron-nano-3-30b").invoke("hi")` against a faked 200 reply sends one POST to `.../v2/model/nvidia.nemotron-nano-3-30b/converse` with the `x-api-key` header, and returns the reply's text. Watch it fail on the unknown provider type.
-- [ ] 1.2 Add `ProviderType.HUIT_BEDROCK_CONVERSE`, the new module with `HuitBedrockConverseChat` (`_generate` only) and `HuitBedrockConverseProvider`, the registry line, and the `HUIT_API_KEY` entry in `_DEFAULT_API_KEY_ENV_BY_PROVIDER`.
-- [ ] 1.3 Tests: missing key raises naming `HUIT_API_KEY` and sends nothing; a custom config with only `base_url` still loads the key from the environment; `base_url` override is used in the URL.
-- [ ] 1.4 Gate, commit.
+- [x] 1.1 Test: `get_provider("huit_bedrock_converse")` with `HUIT_API_KEY` set returns a configured provider; `get_chat_model("nvidia.nemotron-nano-3-30b").invoke("hi")` against a faked 200 reply sends one POST to `.../v2/model/nvidia.nemotron-nano-3-30b/converse` with the `x-api-key` header, and returns the reply's text. Watch it fail on the unknown provider type.
+- [x] 1.2 Add `ProviderType.HUIT_BEDROCK_CONVERSE`, the new module with `HuitBedrockConverseChat` (`_generate` only) and `HuitBedrockConverseProvider`, the registry line, and the `HUIT_API_KEY` entry in `_DEFAULT_API_KEY_ENV_BY_PROVIDER`.
+- [x] 1.3 Tests: missing key raises naming `HUIT_API_KEY` and sends nothing; a custom config with only `base_url` still loads the key from the environment; `base_url` override is used in the URL.
+- [x] 1.4 Gate, commit.
 
 ## 2. Plain conversation translation
 
-- [ ] 2.1 Tests for `build_converse_messages`: system text goes to `system`; no system message means no `system` key; human → user text turn; assistant text → assistant text turn; list-form content flattens to joined text.
-- [ ] 2.2 Implement `build_converse_messages` as a pure function and use it in `_generate`.
-- [ ] 2.3 Gate, commit.
+- [x] 2.1 Tests for `build_converse_messages`: system text goes to `system`; no system message means no `system` key; human → user text turn; assistant text → assistant text turn; list-form content flattens to joined text.
+- [x] 2.2 Implement `build_converse_messages` as a pure function and use it in `_generate`.
+- [x] 2.3 Gate, commit.
 
 ## 3. Tools out, tool calls in
 

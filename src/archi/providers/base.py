@@ -28,6 +28,7 @@ class ProviderType(str, Enum):
     LOCAL = "local"
     CERN_LITELLM = "cern_litellm"
     HUIT_BEDROCK = "huit_bedrock"
+    HUIT_BEDROCK_CONVERSE = "huit_bedrock_converse"
 
 
 @dataclass
