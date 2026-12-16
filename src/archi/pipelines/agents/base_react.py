@@ -1609,12 +1609,7 @@ class BaseReActAgent:
         # `context_windows` entry and label the absent-bound warning `None/None`
         # — the one message an operator gets when nothing is installed.
         provider, model_id = self._effective_provider_model()
-        # The cap goes first, so it is the outermost middleware: it counts the
-        # turn's tool calls before the context bound edits the request.
-        cap = build_tool_call_cap_middleware(
-            config=self.config, pipeline_config=self.pipeline_config
-        )
-        return cap + build_context_middleware(
+        context = build_context_middleware(
             model=self.agent_llm,
             context_window=self._get_model_context_window(),
             config=self.config,
@@ -1624,6 +1619,12 @@ class BaseReActAgent:
             model_id=model_id,
             declared_window_applies=not self._is_request_local,
         )
+        # The cap goes last, so it is the innermost middleware: it writes the
+        # request that the context bound already reduced as text (#839).
+        cap = build_tool_call_cap_middleware(
+            config=self.config, pipeline_config=self.pipeline_config
+        )
+        return context + cap
 
     def _store_documents(self, stage: str, docs: Sequence[Document]) -> None:
         """Centralised helper used by tools to record documents into the active memory."""
@@ -2412,8 +2413,12 @@ class BaseReActAgent:
         input_messages = []
         if agent_inputs and isinstance(agent_inputs, dict):
             input_messages = agent_inputs.get("messages") or []
+        # The stream handlers pass only the messages they emitted, which can hold
+        # no question; the step notes used to carry it, so read the inputs (#839).
         user_question = (
-            self._last_user_message_content(messages or input_messages) or "Unavailable"
+            self._last_user_message_content(messages)
+            or self._last_user_message_content(input_messages)
+            or "Unavailable"
         )
 
         conversation_snippets = []

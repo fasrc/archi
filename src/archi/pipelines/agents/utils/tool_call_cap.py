@@ -18,11 +18,29 @@ reply that still asks for a tool has its tool calls removed, so the turn ends. O
 model reply that asks for several tools at once can go past the cap; those calls
 still run, and the next model call has no tools.
 
+The capped call differs from the others in two more ways:
+
+- **Its request carries the tool exchanges as text.** OpenRouter requires the
+  ``tools`` field on any request that sends back tool calls or results, and an
+  Anthropic route rejects ``tool_use`` blocks without tool definitions. So each
+  tool call becomes a line in its assistant turn and each run of tool results
+  becomes one user turn, which keeps the turns in alternation for Converse. Only
+  the request changes; the graph state keeps the real messages.
+- **It is not streamed** (LangGraph's ``nostream`` tag). Its raw chunks would show
+  the chat a tool call that never runs, and the cleaned reply keeps the chunks'
+  message id, so the messages stream would drop it as already seen. Without the
+  tag, the chat gets the cleaned reply as one message when the model node ends.
+
+The agent puts this middleware last, inside the context bound, so it turns the
+already reduced request into text. The bound clears tool output but never removes
+a tool call, so the count is the same there.
+
 When the key is not set, no middleware is built and nothing changes.
 """
 
 from __future__ import annotations
 
+import json
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence
 
 from langchain.agents.middleware.types import (
@@ -30,7 +48,8 @@ from langchain.agents.middleware.types import (
     ModelRequest,
     ModelResponse,
 )
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
+from langgraph.constants import TAG_NOSTREAM
 
 from src.archi.pipelines.agents.utils.context_budget import positive_int
 from src.utils.logging import get_logger
@@ -109,6 +128,54 @@ def _has_text(content: Any) -> bool:
     return False
 
 
+def _as_text(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    parts: List[str] = []
+    for block in content or []:
+        if isinstance(block, str):
+            parts.append(block)
+        elif isinstance(block, dict) and block.get("type") == "text":
+            parts.append(str(block.get("text") or ""))
+    return "\n".join(part for part in parts if part)
+
+
+def _call_as_text(call: Dict[str, Any]) -> str:
+    args = json.dumps(call.get("args") or {}, sort_keys=True, default=str)
+    return f"[called {call.get('name') or 'tool'} with {args}]"
+
+
+def flatten_tool_exchanges(messages: Sequence[BaseMessage]) -> List[BaseMessage]:
+    """The messages with every tool call and tool result written as text."""
+    flat: List[BaseMessage] = []
+    results: List[str] = []
+
+    def close_results() -> None:
+        if results:
+            flat.append(HumanMessage(content="\n".join(results)))
+            results.clear()
+
+    for message in messages:
+        if isinstance(message, ToolMessage):
+            name = message.name or "tool"
+            results.append(f"[result of {name}] {_as_text(message.content)}")
+            continue
+        close_results()
+        calls = (
+            [*message.tool_calls, *message.invalid_tool_calls]
+            if isinstance(message, AIMessage)
+            else []
+        )
+        if calls:
+            lines = [_as_text(message.content), *map(_call_as_text, calls)]
+            text = "\n".join(line for line in lines if line)
+            flat.append(AIMessage(content=text, id=message.id, name=message.name))
+        else:
+            flat.append(message)
+    close_results()
+    return flat
+
+
 def _without_tool_calls(message: AIMessage) -> AIMessage:
     """The same reply with its tool calls removed, so the turn ends."""
     content = message.content
@@ -158,7 +225,13 @@ class ToolCallCapMiddleware(AgentMiddleware):
             if request.system_prompt
             else instruction
         )
-        return request.override(tools=[], tool_choice=None, system_prompt=prompt)
+        return request.override(
+            model=request.model.with_config(tags=[TAG_NOSTREAM]),
+            messages=flatten_tool_exchanges(request.messages),
+            tools=[],
+            tool_choice=None,
+            system_prompt=prompt,
+        )
 
     def _clean(self, result: Any) -> Any:
         if isinstance(result, AIMessage):

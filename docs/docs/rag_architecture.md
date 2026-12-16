@@ -78,7 +78,11 @@ MCP/MONIT). Two behaviors matter for RAG experiments:
   When the turn's tool calls reach the cap, the next model call has no tools
   bound and is told to answer from what was retrieved, or to say that the
   documentation does not cover the question. The forced initial round counts
-  toward this cap. A pipeline's own `max_tool_calls_per_turn` overrides it. A
+  toward this cap. The cap is checked before each model call, so one reply that
+  asks for several tools at once can go past it: those calls still run, and the
+  next call has no tools. The capped call sends the turn's tool calls and results
+  as text (OpenRouter refuses tool results in a request with no tools), and it is
+  not streamed, so the chat gets its answer as one message. A pipeline's own `max_tool_calls_per_turn` overrides it. A
   value that is not a whole number of 1 or more is logged and ignored. A
   benchmark artifact lists the cap under its key settings, but the
   `compare_runs.py` answer-path gate (G10) does not refuse two arms that differ

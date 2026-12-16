@@ -132,6 +132,20 @@ def test_the_async_wrap_up_is_an_answer_too():
     assert output.answer == ANSWER
 
 
+def test_the_question_comes_from_the_inputs_when_the_transcript_lacks_it():
+    """The stream handler passes the messages it emitted: AI and tool messages,
+    no question. The removed step notes used to carry "Latest user message"
+    (adversarial review), so the prompt reads the inputs instead."""
+    agent = _agent(_ObedientModel(prompts=[]))
+    transcript = _transcript()[1:]
+
+    prompt = agent._build_wrap_up_prompt(
+        50, _error(), transcript, {"messages": [HumanMessage(QUESTION)]}
+    )
+
+    assert f"User request or latest message:\n{QUESTION}" in prompt
+
+
 def test_the_prompt_asks_for_an_answer_or_a_plain_not_covered():
     agent = _agent(_ObedientModel(prompts=[]))
 

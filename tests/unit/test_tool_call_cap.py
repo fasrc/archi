@@ -16,23 +16,26 @@ These tests drive real ``create_agent`` graphs with fake chat models. No network
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from types import SimpleNamespace
-from typing import Any, List, Optional
+from typing import Any, Iterator, List, Optional
 from unittest.mock import patch
 
 import pytest
 from langchain.agents import create_agent
 from langchain.agents.middleware.types import ModelResponse
 from langchain_core.language_models import BaseChatModel
+from langchain_core.language_models.chat_models import generate_from_stream
 from langchain_core.messages import (
     AIMessage,
+    AIMessageChunk,
     BaseMessage,
     HumanMessage,
     SystemMessage,
     ToolMessage,
 )
-from langchain_core.outputs import ChatGeneration, ChatResult
+from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
 from langchain_core.tools import tool
 
 from src.archi.pipelines.agents import base_react
@@ -177,8 +180,83 @@ def test_the_capped_call_tells_the_model_to_answer_from_the_results():
     assert "Do not describe your searches" in system.content
     # The calls before the cap keep the original system prompt only.
     assert model.calls[0]["messages"][0].content == "Answer from the docs."
-    # The retrieved results stay in the capped request.
-    assert any(isinstance(m, ToolMessage) for m in capped)
+
+
+def test_the_capped_request_carries_the_results_as_text_not_tool_messages():
+    """OpenRouter requires the `tools` field on any request that sends back tool
+    calls or results (adversarial review). The capped call has no tools, so its
+    request turns each exchange into text. The graph state keeps the real
+    messages."""
+    model = _ToolHungryModel(calls=[])
+
+    result = _graph(model, cap=2).invoke(
+        {"messages": [HumanMessage("What does Cannon CPU time cost?")]},
+        {"recursion_limit": 50},
+    )
+
+    capped = model.calls[-1]["messages"]
+    assert not any(isinstance(m, ToolMessage) for m in capped)
+    assert not any(isinstance(m, AIMessage) and m.tool_calls for m in capped)
+    text = "\n".join(str(m.content) for m in capped)
+    assert '[called search_docs with {"query": "q1"}]' in text
+    assert "[result of search_docs] passage for q1" in text
+    assert "[result of search_docs] passage for q2" in text
+    # The question is still the first human turn.
+    assert capped[1].content == "What does Cannon CPU time cost?"
+    # The state is untouched: the real tool exchanges are still there.
+    assert len(_tool_messages(result["messages"])) == 2
+
+
+def test_parallel_results_become_one_user_turn():
+    """Converse requires the turns to alternate, and its provider does not merge
+    two user turns in a row."""
+    model = _ToolHungryModel(calls=[])
+    history = [
+        HumanMessage("q"),
+        AIMessage(
+            content="",
+            tool_calls=[
+                {"name": "search_docs", "args": {"query": "a"}, "id": "a"},
+                {"name": "search_docs", "args": {"query": "b"}, "id": "b"},
+            ],
+        ),
+        ToolMessage(content="first", tool_call_id="a", name="search_docs"),
+        ToolMessage(content="second", tool_call_id="b", name="search_docs"),
+    ]
+
+    _graph(model, cap=2).invoke({"messages": history}, {"recursion_limit": 50})
+
+    capped = model.calls[-1]["messages"]
+    assert [type(m).__name__ for m in capped] == [
+        "SystemMessage",
+        "HumanMessage",
+        "AIMessage",
+        "HumanMessage",
+    ]
+    assert capped[3].content == (
+        "[result of search_docs] first\n[result of search_docs] second"
+    )
+
+
+def test_flattening_keeps_the_text_of_a_reply_that_also_called_a_tool():
+    model = _ToolHungryModel(calls=[])
+    history = [
+        HumanMessage("q"),
+        AIMessage(
+            content=[
+                {"type": "text", "text": "Let me look."},
+                {"type": "tool_use", "id": "a", "name": "search_docs", "input": {}},
+            ],
+            tool_calls=[{"name": "search_docs", "args": {}, "id": "a"}],
+        ),
+        ToolMessage(content=[{"type": "text", "text": "a passage"}], tool_call_id="a"),
+    ]
+
+    _graph(model, cap=1).invoke({"messages": history}, {"recursion_limit": 50})
+
+    capped = model.calls[-1]["messages"]
+    assert capped[2].content == "Let me look.\n[called search_docs with {}]"
+    assert capped[3].content == "[result of tool] a passage"
 
 
 def test_without_the_cap_the_same_model_runs_to_the_step_limit():
@@ -306,6 +384,9 @@ def test_a_list_reply_with_no_text_says_nothing_was_found():
     assert result["messages"][-1].content == NO_ANSWER_TEXT
 
 
+_STUB_MODEL = SimpleNamespace(with_config=lambda **kw: "model without streaming")
+
+
 def test_a_bare_message_result_is_cleaned_too():
     middleware = ToolCallCapMiddleware(1)
     request = SimpleNamespace(
@@ -315,6 +396,7 @@ def test_a_bare_message_result_is_cleaned_too():
         ],
         system_prompt=None,
         override=lambda **kw: SimpleNamespace(**kw),
+        model=_STUB_MODEL,
     )
     stray = AIMessage(
         content="ok", tool_calls=[{"name": "t", "args": {}, "id": "b"}], id="m1"
@@ -336,6 +418,7 @@ def test_a_structured_response_is_left_alone():
         ],
         system_prompt="base",
         override=lambda **kw: SimpleNamespace(**kw),
+        model=_STUB_MODEL,
     )
     reply = AIMessage(
         content="", tool_calls=[{"name": "Answer", "args": {}, "id": "s"}]
@@ -432,9 +515,10 @@ def _agent(chat_app: dict, model: BaseChatModel) -> BaseReActAgent:
     return agent
 
 
-def test_the_agent_puts_the_cap_outside_the_other_middleware():
-    """The first middleware is the outermost, so the cap counts the turn's tool
-    calls before the context bound edits the request."""
+def test_the_agent_puts_the_cap_inside_the_context_bound():
+    """The last middleware is the innermost, so the cap turns the request that
+    the context bound already reduced into text. The bound clears tool output
+    but never removes a tool call, so the count is the same there."""
     agent = _agent(
         {
             "max_tool_calls_per_turn": 3,
@@ -444,9 +528,9 @@ def test_the_agent_puts_the_cap_outside_the_other_middleware():
     )
 
     middleware = agent.middleware
-    assert isinstance(middleware[0], ToolCallCapMiddleware)
-    assert middleware[0].cap == 3
-    assert isinstance(middleware[1], ContextBudgetMiddleware)
+    assert isinstance(middleware[0], ContextBudgetMiddleware)
+    assert isinstance(middleware[-1], ToolCallCapMiddleware)
+    assert middleware[-1].cap == 3
 
 
 def test_the_agent_without_the_key_has_no_cap():
@@ -466,3 +550,86 @@ def test_agent_invoke_answers_after_the_cap_instead_of_the_step_limit():
     assert output.answer == ANSWER
     assert not output.metadata.get("recursion_exhausted")
     assert len(model.calls) == 4
+
+
+# --- the chat stream ---------------------------------------------------------
+
+
+class _StreamingStubbornModel(BaseChatModel):
+    """Streams a tool-call chunk on every call, even with no tools bound."""
+
+    calls: int = 0
+
+    @property
+    def _llm_type(self) -> str:
+        return "streaming-stubborn-fake"
+
+    def bind_tools(self, tools: Any, **kwargs: Any):
+        return self.bind(tools=list(tools), **kwargs)
+
+    def _stream(
+        self,
+        messages: List[BaseMessage],
+        stop: Optional[List[str]] = None,
+        run_manager: Optional[Any] = None,
+        **kwargs: Any,
+    ) -> Iterator[ChatGenerationChunk]:
+        self.calls += 1
+        chunk = AIMessageChunk(
+            content="",
+            tool_call_chunks=[
+                {
+                    "name": "search_docs",
+                    "args": json.dumps({"query": f"q{self.calls}"}),
+                    "id": f"c{self.calls}",
+                    "index": 0,
+                }
+            ],
+        )
+        generation = ChatGenerationChunk(message=chunk)
+        if run_manager:
+            run_manager.on_llm_new_token("", chunk=generation)
+        yield generation
+
+    def _generate(
+        self,
+        messages: List[BaseMessage],
+        stop: Optional[List[str]] = None,
+        run_manager: Optional[Any] = None,
+        **kwargs: Any,
+    ) -> ChatResult:
+        return generate_from_stream(self._stream(messages, stop, run_manager, **kwargs))
+
+
+def _stream_events(outputs: List[Any]) -> List[Optional[str]]:
+    return [(o.metadata or {}).get("event_type") for o in outputs]
+
+
+def test_the_chat_stream_ends_with_the_cleaned_answer_and_no_phantom_tool():
+    """The capped call's raw chunks would show the chat a tool call that never
+    runs, and the cleaned reply keeps the chunks' message id, so the messages
+    stream would drop it as already seen (adversarial review). The capped call
+    is not streamed; the chat gets the cleaned reply as one message."""
+    model = _StreamingStubbornModel()
+    agent = _agent({"max_tool_calls_per_turn": 2, "recursion_limit": 50}, model)
+
+    outputs = list(agent.stream(history=[("User", "q")], vectorstore=None))
+
+    assert model.calls == 3
+    assert _stream_events(outputs).count("tool_start") == 2
+    final = [o for o in outputs if o.final]
+    assert final[-1].answer == NO_ANSWER_TEXT
+
+
+def test_the_async_chat_stream_ends_with_the_cleaned_answer():
+    model = _StreamingStubbornModel()
+    agent = _agent({"max_tool_calls_per_turn": 2, "recursion_limit": 50}, model)
+
+    async def collect():
+        stream = agent.astream(history=[("User", "q")], vectorstore=None)
+        return [output async for output in stream]
+
+    outputs = asyncio.run(collect())
+
+    assert _stream_events(outputs).count("tool_start") == 2
+    assert [o for o in outputs if o.final][-1].answer == NO_ANSWER_TEXT
