@@ -16,7 +16,11 @@ Two rules keep the numbers honest:
 from __future__ import annotations
 
 import copy
-from typing import Any, Dict, List, Mapping, Optional
+from contextlib import contextmanager
+from contextvars import ContextVar
+from typing import Any, Dict, Generator, List, Mapping, Optional
+
+from langchain_core.tracers.context import register_configure_hook
 
 from src.utils.generate_benchmark_report import (  # noqa: F401 - re-exported
     NOT_RECORDED,
@@ -26,6 +30,31 @@ from src.utils.llm_usage import CACHE_TOKEN_KEYS, UsageRecorder, sum_usage
 
 TOKEN_KEYS = ("input_tokens", "output_tokens", *CACHE_TOKEN_KEYS)
 UNKNOWN = "unknown"
+
+# LangChain adds the handler in this variable to every callback manager it builds,
+# so a model call that passes no callbacks reports to it too. The same mechanism
+# backs langchain_core's get_usage_metadata_callback; registered once, at import.
+_ACTIVE_RECORDER: ContextVar[Optional[UsageRecorder]] = ContextVar(
+    "archi_benchmark_answer_recorder", default=None
+)
+register_configure_hook(_ACTIVE_RECORDER, inheritable=True)
+
+
+@contextmanager
+def recording(recorder: UsageRecorder) -> Generator[UsageRecorder, None, None]:
+    """Report every model call made inside the block to ``recorder``.
+
+    The agent calls the model with no callbacks in three places: the history
+    summary before its graph run, the wrap-up answer after a step limit, and the
+    shortened retry after a context overflow. Passing ``callbacks=`` reaches only
+    the graph run; this block reaches all of them. LangChain adds a handler only
+    once to a callback manager, so a call that also passes the recorder counts once.
+    """
+    token = _ACTIVE_RECORDER.set(recorder)
+    try:
+        yield recorder
+    finally:
+        _ACTIVE_RECORDER.reset(token)
 
 
 def answer_recorder(chain_kwargs: Optional[Mapping[str, Any]]) -> UsageRecorder:

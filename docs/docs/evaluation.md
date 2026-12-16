@@ -1305,19 +1305,25 @@ where `rate_in` and `rate_out` are the per-token input and output prices for tha
   higher or lower than the bill.
     - `openrouter`, `openai` and other OpenAI-style providers: `input_tokens` already
       includes `cache_read_tokens`. Price `input_tokens − cache_read_tokens` at the input
-      rate and `cache_read_tokens` at the cache-read rate.
+      rate and `cache_read_tokens` at the cache-read rate. These records never have
+      `cache_write_tokens`: OpenRouter reports cache writes, but `langchain-openai` does
+      not carry them. For a model that bills cache writes (on OpenRouter, GPT-5.6 and
+      later, and models with explicit cache breakpoints, which archi does not send),
+      this estimate is lower than the bill.
     - `huit_bedrock_converse`: `input_tokens` is Bedrock's `inputTokens`, which leaves out
       the cached tokens. Price `cache_read_tokens` and `cache_write_tokens` on top of
       `input_tokens`. archi sends no Bedrock cache point today, so these keys are normally
       absent.
-- In the benchmark, `usage` covers the calls inside the agent's run, also when the run
-  stops at the step limit. Three calls outside that run are not recorded: the history
-  summary before the run, the wrap-up answer after a step limit, and the shortened retry
-  after a context overflow.
+- In the benchmark, `usage` covers every model call made while the agent answers the
+  question: the calls inside its run, and the three calls the agent makes with no
+  callbacks (the history summary before the run, the wrap-up answer after a step limit,
+  and the shortened retry after a context overflow). The QA workflow's records do not
+  yet count those three calls (issue #597).
 - A retry run directory copies rows from its parent; those rows carry the parent run's usage,
   so the retry totals include them.
-- `provider` is always `services.chat_app.default_provider`, also for a model that a
-  pipeline declares on another provider and for LLM calls inside tools. `model` comes
+- `provider` is always the configured default provider (`services.chat_app.default_provider`,
+  or the arm's provider in a benchmark), also for a model that a pipeline declares on
+  another provider and for LLM calls inside tools. `model` comes
   from the response, so check `provider` before you pick a rate (issue #597).
 
 ## Troubleshooting

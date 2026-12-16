@@ -264,3 +264,37 @@ def test_the_report_script_still_imports_nothing_from_src():
     ]
 
     assert not [name for name in imported if name and name.split(".")[0] == "src"]
+
+
+def _fake_model():
+    from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
+
+    return GenericFakeChatModel(messages=iter([_reply(10, 2), _reply(10, 2)]))
+
+
+def test_recording_counts_only_the_calls_inside_the_block():
+    from src.utils.benchmark_answer_usage import recording
+
+    model = _fake_model()
+    recorder = answer_recorder({"default_provider": "p", "default_model": "m"})
+
+    with recording(recorder):
+        model.invoke("inside, with no callbacks")
+    model.invoke("after the block")
+
+    assert recorder.snapshot()["calls"] == 1
+
+
+def test_an_inner_recording_does_not_leak_into_the_outer_one():
+    from src.utils.benchmark_answer_usage import recording
+
+    model = _fake_model()
+    outer = answer_recorder(None)
+    inner = answer_recorder(None)
+
+    with recording(outer):
+        with recording(inner):
+            model.invoke("inner")
+        model.invoke("outer")
+
+    assert (inner.snapshot()["calls"], outer.snapshot()["calls"]) == (1, 1)

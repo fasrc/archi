@@ -404,9 +404,10 @@ def test_the_benchmark_row_is_step_limit_and_keeps_the_tool_calls():
     row = bench._answer_and_score_question(item, 1, {"RAGAS"})["q_results"]
 
     assert row["status"] == STEP_LIMIT
-    # The four model turns inside the graph are recorded (#835); the wrap-up call
-    # runs after the graph and is not. The fake model reports no token counts.
-    assert row["usage"]["calls"] == row["usage"]["unreported_calls"] == 4
+    # The four model turns inside the graph and the wrap-up call after it are all
+    # recorded (#835), although the wrap-up passes no callbacks. The fake model
+    # reports no token counts.
+    assert row["usage"]["calls"] == row["usage"]["unreported_calls"] == 5
     assert row["usage"]["input_tokens"] is None
     tool_calls = [m for m in row["messages"] if m["type"] == "tool_call"]
     assert [m["tool_args"] for m in tool_calls] == [

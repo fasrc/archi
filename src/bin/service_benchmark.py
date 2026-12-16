@@ -27,6 +27,7 @@ from src.utils.benchmark_answer_usage import (
     answer_recorder,
     arm_answer_usage,
     question_usage,
+    recording,
 )
 from src.utils.benchmark_provenance import (
     asserted_config_divergence,
@@ -2444,7 +2445,8 @@ class Benchmarker:
         try:
             formatted_question = [("User", question)]
             start = time.perf_counter()
-            result = self.chain(history=formatted_question, callbacks=[recorder])
+            with recording(recorder):
+                result = self.chain(history=formatted_question, callbacks=[recorder])
             end = time.perf_counter()
             logger.info(
                 f"Finished answering question: {question_id} ({end - start:.2f}s)"

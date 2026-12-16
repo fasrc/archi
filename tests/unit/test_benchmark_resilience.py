@@ -293,6 +293,54 @@ def test_answer_and_score_records_the_answering_usage():
     assert (entry["provider"], entry["model"]) == ("openrouter", "m")
 
 
+def _fake_model(input_tokens, output_tokens):
+    from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
+    from langchain_core.messages import AIMessage
+
+    reply = AIMessage(
+        content="an answer",
+        usage_metadata={
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+            "total_tokens": input_tokens + output_tokens,
+        },
+    )
+    return GenericFakeChatModel(messages=iter([reply]))
+
+
+def test_a_model_call_that_passes_no_callbacks_is_recorded():
+    """The agent's wrap-up and overflow retry call the model with no callbacks."""
+    model = _fake_model(700, 30)
+
+    def chain(*, history, callbacks):
+        model.invoke("Provide the final response now.")
+        return _result()
+
+    agent = _StubBenchmarker(chain=chain)
+
+    usage = agent._answer_and_score_question(_QITEM, 1, _MODES)["q_results"]["usage"]
+
+    assert (usage["input_tokens"], usage["output_tokens"], usage["calls"]) == (
+        700,
+        30,
+        1,
+    )
+
+
+def test_a_model_call_with_the_recorder_passed_is_counted_once():
+    model = _fake_model(700, 30)
+
+    def chain(*, history, callbacks):
+        model.invoke("q", config={"callbacks": callbacks})
+        return _result()
+
+    agent = _StubBenchmarker(chain=chain)
+
+    usage = agent._answer_and_score_question(_QITEM, 1, _MODES)["q_results"]["usage"]
+
+    assert (usage["input_tokens"], usage["calls"]) == (700, 1)
+
+
 def test_a_question_with_no_model_call_has_null_usage():
     agent = _StubBenchmarker(chain=lambda **kw: _result())
 
