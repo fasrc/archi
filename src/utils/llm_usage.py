@@ -14,6 +14,24 @@ def _valid_count(v: Any) -> bool:
     return isinstance(v, int) and not isinstance(v, bool) and v >= 0
 
 
+def single_model_name(name: Any) -> Any:
+    """Undo the repetition a stream merge writes into a model name (#847).
+
+    langchain_openai writes ``model_name`` on each stream chunk that has a
+    ``finish_reason``, and LangChain merges chunks by joining their string values.
+    OpenRouter sends more than one such chunk, so ``X`` comes back as ``XX``. A
+    name that is one part written two or more times becomes that part. Any other
+    value, including a name that only contains a repeated part, is returned as is.
+    """
+    if not isinstance(name, str):
+        return name
+    length = len(name)
+    for size in range(1, length // 2 + 1):
+        if length % size == 0 and name[:size] * (length // size) == name:
+            return name[:size]
+    return name
+
+
 def message_usage(message: Any) -> Optional[Tuple[int, int]]:
     """Return (input_tokens, output_tokens) from a message, or None if unreported."""
     if isinstance(message, AIMessage):
@@ -71,7 +89,7 @@ class UsageRecorder(BaseCallbackHandler):
 
     def _message_model(self, msg: Any) -> str:
         resp_meta = getattr(msg, "response_metadata", {}) or {}
-        return (
+        return single_model_name(
             resp_meta.get("model_name") or resp_meta.get("model") or self._default_model
         )
 
