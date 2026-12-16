@@ -79,7 +79,9 @@ def read_tool_call_cap(config: Any, pipeline_config: Any) -> Optional[int]:
     whole number of 1 or more is logged and ignored, so no cap is set.
     """
     source = f"pipeline_config.{CONFIG_KEY}"
-    value = pipeline_config.get(CONFIG_KEY) if isinstance(pipeline_config, dict) else None
+    value = (
+        pipeline_config.get(CONFIG_KEY) if isinstance(pipeline_config, dict) else None
+    )
     if value is None:
         source = f"services.chat_app.{CONFIG_KEY}"
         value = _chat_app(config).get(CONFIG_KEY)

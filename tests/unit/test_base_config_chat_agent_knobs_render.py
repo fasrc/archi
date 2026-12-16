@@ -16,7 +16,6 @@ import pytest
 import yaml
 from jinja2 import ChainableUndefined, Environment, PackageLoader, select_autoescape
 
-
 KNOBS = ["force_initial_retrieval", "tool_budgets", "max_tool_calls_per_turn"]
 
 

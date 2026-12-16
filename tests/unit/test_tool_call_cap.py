@@ -283,6 +283,19 @@ def test_tool_use_blocks_are_dropped_from_a_list_reply_after_the_cap():
     ]
 
 
+def test_a_plain_string_block_counts_as_text():
+    content = [
+        "From the docs: no.",
+        {"type": "tool_use", "id": "c1", "name": "search_docs", "input": {}},
+    ]
+
+    result = _graph(_StubbornModel(content=content), cap=1).invoke(
+        {"messages": [HumanMessage("q")]}, {"recursion_limit": 50}
+    )
+
+    assert result["messages"][-1].content == ["From the docs: no."]
+
+
 def test_a_list_reply_with_no_text_says_nothing_was_found():
     content = [{"type": "tool_use", "id": "c1", "name": "search_docs", "input": {}}]
 
@@ -364,7 +377,9 @@ def _config(value: Any) -> dict:
 def test_an_unset_cap_builds_no_middleware():
     assert build_tool_call_cap_middleware(config={}, pipeline_config={}) == []
     assert build_tool_call_cap_middleware(config=None, pipeline_config=None) == []
-    assert build_tool_call_cap_middleware(config=_config(None), pipeline_config={}) == []
+    assert (
+        build_tool_call_cap_middleware(config=_config(None), pipeline_config={}) == []
+    )
 
 
 def test_the_chat_app_key_sets_the_cap():
@@ -376,9 +391,7 @@ def test_the_chat_app_key_sets_the_cap():
 
 
 def test_the_pipeline_key_overrides_the_chat_app_key():
-    assert (
-        read_tool_call_cap(_config(6), {"max_tool_calls_per_turn": 4}) == 4
-    )
+    assert read_tool_call_cap(_config(6), {"max_tool_calls_per_turn": 4}) == 4
     assert read_tool_call_cap(_config(6), {"max_tool_calls_per_turn": None}) == 6
 
 
