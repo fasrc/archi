@@ -71,6 +71,18 @@ MCP/MONIT). Two behaviors matter for RAG experiments:
   over-budget returns a synthetic "reuse prior results" message. The forced
   initial round is not counted, so a default turn holds the forced round plus up
   to two model searches.
+- **Per-turn tool-call cap** (`services.chat_app.max_tool_calls_per_turn`, not
+  set by default): a cap on all tool calls in one turn, every tool together. The
+  per-tool budget above only makes one tool return a message, so a model that
+  keeps searching moves to another tool and runs to `recursion_limit` (#839).
+  When the turn's tool calls reach the cap, the next model call has no tools
+  bound and is told to answer from what was retrieved, or to say that the
+  documentation does not cover the question. The forced initial round counts
+  toward this cap. A pipeline's own `max_tool_calls_per_turn` overrides it. A
+  value that is not a whole number of 1 or more is logged and ignored. A
+  benchmark artifact lists the cap under its key settings, but the
+  `compare_runs.py` answer-path gate (G10) does not refuse two arms that differ
+  in it. Check the key settings before you compare such arms.
 
 LLM: vLLM serving `palmfuture/Qwen3.6-35B-A3B-GPTQ-Int4` at `localhost:8001/v1`.
 Agent behavior (tool list, citation rules, first-action) is declared in a
@@ -90,6 +102,7 @@ mutable). See `fasrc_archi.md` for the model-server ops.
 | metadata filter | `hybrid_search(filter=...)` | unused by default |
 | forced retrieval | `services.chat_app.force_initial_retrieval` | on |
 | search budget | `services.chat_app.tool_budgets.search_vectorstore_hybrid` | 2/turn |
+| tool-call cap | `services.chat_app.max_tool_calls_per_turn` | not set |
 | in-loop context bound | `services.chat_app.context_editing` | on (see below) |
 
 ## In-loop context budget
