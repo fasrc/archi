@@ -20,6 +20,11 @@ from typing import Annotated, Any, List, Optional, TypedDict
 from unittest.mock import patch
 
 from langchain.agents import create_agent
+from langchain.agents.middleware.types import (
+    AgentMiddleware,
+    AgentState,
+    PrivateStateAttr,
+)
 from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import (
@@ -162,6 +167,50 @@ def test_a_run_that_ends_returns_what_invoke_returns():
     assert [(type(m), m.content) for m in got["messages"]] == [
         (type(m), m.content) for m in expected["messages"]
     ]
+
+
+class _ScratchState(AgentState):
+    scratch: Annotated[str, PrivateStateAttr]
+
+
+class _ScratchMiddleware(AgentMiddleware):
+    """Middleware with private state, which ``invoke`` keeps out of its output."""
+
+    state_schema = _ScratchState
+
+    def before_model(self, state, runtime):
+        return {"scratch": "private"}
+
+
+class _RootOutputs(BaseCallbackHandler):
+    def __init__(self):
+        self.outputs: List[Any] = []
+
+    def on_chain_end(self, outputs, *, run_id, parent_run_id=None, **kwargs):
+        if parent_run_id is None:
+            self.outputs.append(outputs)
+
+
+def test_private_state_stays_out_of_the_output_and_the_callbacks():
+    """``invoke`` streams only ``output_channels``; so must the helper
+    (adversarial review round 2)."""
+
+    def graph():
+        return create_agent(
+            model=_TextModel(), tools=[search_docs], middleware=[_ScratchMiddleware()]
+        )
+
+    inputs = {"messages": [HumanMessage(content="hi", id="h")]}
+    via_invoke, via_helper = _RootOutputs(), _RootOutputs()
+
+    expected = graph().invoke(inputs, {"callbacks": [via_invoke]})
+    got = invoke_keeping_state(
+        graph(), inputs, {"callbacks": [via_helper]}, LastState()
+    )
+
+    assert "scratch" not in expected
+    assert set(got) == set(expected)
+    assert [set(o) for o in via_helper.outputs] == [set(o) for o in via_invoke.outputs]
 
 
 class _ParallelState(TypedDict):

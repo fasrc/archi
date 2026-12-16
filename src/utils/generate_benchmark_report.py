@@ -637,13 +637,23 @@ def format_html_output(
         # questions retrieved documents and none retrieved zero, yet the report
         # announced "19 Incorrect (no sources found)", inviting the reader to
         # diagnose a retrieval outage that had not happened.
-        ret_incorrect = ret_total - ret_correct - ret_partial
+        ret_unscored = unscored_source_rows(questions)
+        ret_incorrect = max(ret_total - ret_correct - ret_partial - ret_unscored, 0)
         if ret_incorrect > 0:
             html_parts.append(
                 f"""
                 <div class="metric-item">
                     <div class="metric-value score-low">{ret_incorrect}</div>
                     <div class="metric-label">Incorrect (no expected sources retrieved)</div>
+                </div>
+            """
+            )
+        if ret_unscored > 0:
+            html_parts.append(
+                f"""
+                <div class="metric-item">
+                    <div class="metric-value score-na-line">{ret_unscored}</div>
+                    <div class="metric-label">Not scored (run status not ok, counted as a miss)</div>
                 </div>
             """
             )
@@ -1339,6 +1349,21 @@ def unscored_status(q_data):
     return None if status == "ok" else str(status)
 
 
+def unscored_source_rows(questions):
+    """Rows the harness counts in the source denominator but never matched.
+
+    A row that is not ``ok`` and declares expected sources stays in
+    ``source_scored_count`` with no hit, so it lands in the "Incorrect" residual
+    although nothing was measured. A ``failed`` row carries no source metadata,
+    so the report cannot tell whether it declared any; it stays in the residual.
+    """
+    return sum(
+        1
+        for row in questions.values()
+        if unscored_status(row) and row.get("reference_sources_metadata")
+    )
+
+
 def format_markdown_output(
     config_data, config_name, timestamp, questions, total_results, provenance=None
 ):
@@ -1389,10 +1414,16 @@ def format_markdown_output(
             )
         # A residual over the EXPECTED sources — questions where none of the
         # expected sources were retrieved, NOT questions with zero retrieval.
-        ret_incorrect = ret_total - ret_correct - ret_partial
+        ret_unscored = unscored_source_rows(questions)
+        ret_incorrect = max(ret_total - ret_correct - ret_partial - ret_unscored, 0)
         if ret_incorrect > 0:
             parts.append(
                 f"- **Incorrect** (no expected sources retrieved): {ret_incorrect}"
+            )
+        if ret_unscored > 0:
+            parts.append(
+                "- **Not scored** (run status not `ok`, counted as a miss above): "
+                f"{ret_unscored}"
             )
 
     if "RAGAS" in modes and total_results:

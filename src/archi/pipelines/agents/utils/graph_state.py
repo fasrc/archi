@@ -6,7 +6,8 @@ was built from an empty transcript and the benchmark row lost every search that
 led to it.
 
 ``Pregel.invoke`` is itself a loop over ``Pregel.stream(stream_mode=["updates",
-"values"])`` that keeps the last ``values`` payload and merges any interrupts.
+"values"], output_keys=self.output_channels)`` that keeps the last ``values``
+payload and merges any interrupts.
 ``invoke_keeping_state`` runs that same loop and stores each payload as it
 arrives, so the caller still holds the last committed state after an exception.
 That state is LangGraph's own, committed in LangGraph's own order; nothing is
@@ -54,8 +55,14 @@ def invoke_keeping_state(
     if not isinstance(graph, Pregel):
         return graph.invoke(inputs, config)
     interrupts: List[Any] = []
+    # ``invoke`` limits its output to ``output_channels``; ``stream`` would default
+    # to every stream channel, private middleware state included, and hand that
+    # to callbacks and to the caller.
     for mode, payload in graph.stream(
-        inputs, config, stream_mode=["updates", "values"]
+        inputs,
+        config,
+        stream_mode=["updates", "values"],
+        output_keys=graph.output_channels,
     ):
         if mode == "values":
             last.value = payload

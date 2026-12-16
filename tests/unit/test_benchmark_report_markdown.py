@@ -8,6 +8,7 @@ for artifacts that predate provenance stamping.
 
 from __future__ import annotations
 
+from src.utils.benchmark_resilience import build_source_aggregates
 from src.utils.generate_benchmark_report import (
     _format_seconds,
     format_html_output,
@@ -354,6 +355,29 @@ def test_an_unscored_row_is_not_shown_as_a_retrieval_miss():
     assert "Run Status:</strong> step_limit (not scored)" in html
     assert "NOT SCORED" in html
     assert "INCORRECT" not in html
+
+
+def test_the_retrieval_summary_counts_unscored_rows_apart_from_misses():
+    """A step-limit row stays in the harness's source denominator with no hit.
+    It is not a measured miss, so it gets its own line (adversarial review
+    round 2)."""
+    hit = _ok_row()
+    miss = _ok_row()
+    miss["reference_sources_metadata"] = [
+        {"url": "https://docs.example/slurm", "matched": False}
+    ]
+    unscored = _step_limit_row()
+    unscored["reference_sources_metadata"] = [{"url": "https://docs.example/slurm"}]
+    questions = {"q1": hit, "q2": miss, "q3": unscored}
+    totals = build_source_aggregates(relative_hits=1, strict_hits=1, total_count=3)
+
+    md = format_markdown_output(_CONFIG, "bench", "2026-12-16", questions, totals)
+    html = format_html_output(_CONFIG, "bench", "2026-12-16", questions, totals)
+
+    assert "- **Fully Correct:** 1/3 (33.3%)" in md
+    assert "- **Incorrect** (no expected sources retrieved): 1" in md
+    assert "- **Not scored** (run status not `ok`, counted as a miss above): 1" in md
+    assert "Not scored (run status not ok, counted as a miss)" in html
 
 
 def test_an_all_ok_run_adds_no_status_line():
