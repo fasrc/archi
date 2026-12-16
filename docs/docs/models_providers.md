@@ -92,6 +92,51 @@ Required secret: `OPENROUTER_API_KEY`
 
 Optional secrets: `OPENROUTER_SITE_URL`, `OPENROUTER_APP_NAME`
 
+#### Upstream errors inside a 200 response
+
+OpenRouter streams, so it sends `200 OK` as soon as the upstream host accepts the
+request. If that host then fails, for example because it is rate-limited, the error
+arrives inside the stream (`{"code": 429, "message": "... is temporarily
+rate-limited upstream ..."}`). `max_retries` does not retry it, because it retries
+only HTTP error statuses. To retry these errors, set `upstream_retries`:
+
+```yaml
+services:
+  chat_app:
+    providers:
+      openrouter:
+        extra_kwargs:
+          max_retries: 4        # HTTP error statuses (the openai SDK)
+          upstream_retries: 3   # 429 or 5xx inside a 200 response (#843)
+```
+
+The retry happens only for code 429 or 5xx and only before the first chunk; an error
+after part of the answer has streamed is raised. The wait between attempts grows from
+1–2 s to at most 30 s, with jitter. When `upstream_retries` is not set (or is `0`),
+the provider returns a plain `ChatOpenAI`, as before.
+
+Limits:
+
+- Each retry adds a wait. With `upstream_retries: 3`, a call that fails every time
+  waits up to 14 s more before it raises. A chat request that times out does not
+  stop the retries that are in progress, so keep the count low on a live chat.
+- The retry log line gives the error code, the model and the attempt. It does not
+  copy the upstream message, because that text comes from the provider. The final
+  error, if every attempt fails, still carries the message.
+- The retry covers the Chat Completions API only. `langchain_openai` uses the
+  Responses API for model names that contain `gpt-5.2-pro` or `codex`, and when
+  `extra_kwargs` sets `use_responses_api`, `reasoning`, `include` or `truncation`.
+  On that API, a rate limit after the response starts can come back as an empty
+  answer, with or without `upstream_retries`.
+
+!!! note "A pinned host has only its own rate limit"
+    OpenRouter's `provider` request field with one host in `order` and
+    `allow_fallbacks: false` sends every request to that host. When that host is
+    rate-limited, no other host can take the request, so a run depends on that one
+    host's limit. In the 2026-12-16 pilot, `pilot-gpt5mini` (pinned to Azure) lost 11
+    of 35 questions this way, and the rerun that allowed both `azure` and `openai`
+    lost none. Allow a second host, or set `upstream_retries`, or both.
+
 ### Harvard HUIT Bedrock (Converse)
 
 `huit_bedrock_converse` runs the chat agent on any Bedrock model that Harvard HUIT's proxy

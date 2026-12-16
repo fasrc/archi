@@ -11,6 +11,7 @@ from src.archi.providers.base import (
     ProviderConfig,
     ProviderType,
 )
+from src.archi.providers.openrouter_retry import build_openrouter_chat
 from src.utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -148,7 +149,9 @@ class OpenRouterProvider(BaseProvider):
         if headers:
             model_kwargs["default_headers"] = headers
 
-        return ChatOpenAI(**model_kwargs)
+        # #843: `extra_kwargs.upstream_retries` retries an upstream error sent
+        # inside a 200 response; unset, this is a plain ChatOpenAI as before.
+        return build_openrouter_chat(model_kwargs)
 
     def list_models(self) -> List[ModelInfo]:
         """List available OpenRouter models."""
