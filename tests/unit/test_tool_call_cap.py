@@ -346,6 +346,48 @@ def test_an_empty_reply_after_the_cap_says_nothing_was_found():
     assert result["messages"][-1].content == NO_ANSWER_TEXT
 
 
+class _SilentAfterCapModel(_StubbornModel):
+    """Asks for a tool while tools are bound; with none, says nothing at all."""
+
+    def _generate(
+        self,
+        messages: List[BaseMessage],
+        stop: Optional[List[str]] = None,
+        run_manager: Optional[Any] = None,
+        **kwargs: Any,
+    ) -> ChatResult:
+        if kwargs.get("tools"):
+            return super()._generate(messages, stop, run_manager, **kwargs)
+        self.calls += 1
+        message = AIMessage(content=self.content)
+        return ChatResult(generations=[ChatGeneration(message=message)])
+
+
+@pytest.mark.parametrize("content", ["", "  \n", []])
+def test_an_empty_capped_reply_with_no_tool_calls_says_nothing_was_found(content):
+    """Codex review on #852: the fallback applied only to replies with tool calls."""
+    model = _SilentAfterCapModel(content=content)
+
+    result = _graph(model, cap=1).invoke(
+        {"messages": [HumanMessage("q")]}, {"recursion_limit": 50}
+    )
+
+    final = result["messages"][-1]
+    assert model.calls == 2
+    assert final.content == NO_ANSWER_TEXT
+    assert final.tool_calls == []
+
+
+def test_a_capped_reply_with_text_and_no_tool_calls_is_kept_as_it_is():
+    model = _SilentAfterCapModel(content="From the docs: no.")
+
+    result = _graph(model, cap=1).invoke(
+        {"messages": [HumanMessage("q")]}, {"recursion_limit": 50}
+    )
+
+    assert result["messages"][-1].content == "From the docs: no."
+
+
 def test_tool_use_blocks_are_dropped_from_a_list_reply_after_the_cap():
     content = [
         {"type": "text", "text": "From the docs: no."},

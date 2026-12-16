@@ -244,14 +244,21 @@ class ToolCallCapMiddleware(AgentMiddleware):
         return result
 
     def _clean_message(self, message: AIMessage) -> AIMessage:
-        if not (message.tool_calls or message.invalid_tool_calls):
+        """The capped reply as the turn's answer: no tool calls, and some text.
+
+        An empty reply gets ``NO_ANSWER_TEXT`` also when it asked for no tool:
+        left empty, ``invoke`` reports no answer and a stream can fall back to
+        earlier search narration as the answer.
+        """
+        if message.tool_calls or message.invalid_tool_calls:
+            logger.warning(
+                "The model asked for %d tool call(s) after the tool-call cap of %d; "
+                "they were dropped and the turn ends",
+                len(message.tool_calls) + len(message.invalid_tool_calls),
+                self.cap,
+            )
+        elif _has_text(message.content):
             return message
-        logger.warning(
-            "The model asked for %d tool call(s) after the tool-call cap of %d; "
-            "they were dropped and the turn ends",
-            len(message.tool_calls) + len(message.invalid_tool_calls),
-            self.cap,
-        )
         return _without_tool_calls(message)
 
     def wrap_model_call(
