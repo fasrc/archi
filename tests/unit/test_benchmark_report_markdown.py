@@ -303,6 +303,52 @@ def test_the_two_reports_agree_on_the_retrieval_tally():
     assert "- **Incorrect** (no expected sources retrieved): 5" in md
 
 
+def _step_limit_row():
+    row = _ok_row()
+    row["status"] = "step_limit"
+    row["answer"] = "1. Summary of the attempt: the agent searched ..."
+    return row
+
+
+def test_both_reports_count_the_step_limit_rows():
+    """#840: a run with step-limit wrap-ups says how many, next to the total."""
+    questions = {
+        "q1": _ok_row(),
+        "q2": _step_limit_row(),
+        "q3": _step_limit_row(),
+        "q4": {**_ok_row(), "status": "failed"},
+    }
+
+    md = format_markdown_output(_CONFIG, "bench", "2026-12-16", questions, _TOTALS)
+    html = format_html_output(_CONFIG, "bench", "2026-12-16", questions, _TOTALS)
+
+    assert "**Question Status:** 1 ` ok `, 1 ` failed `, 2 ` step_limit `" in md
+    assert "<strong>Question Status:</strong> 1 ok, 1 failed, 2 step_limit" in html
+
+
+def test_a_status_from_the_artifact_cannot_inject_markup():
+    questions = {"q1": {**_ok_row(), "status": "<b>x</b> `y`"}}
+
+    md = format_markdown_output(_CONFIG, "bench", "2026-12-16", questions, _TOTALS)
+    html = format_html_output(_CONFIG, "bench", "2026-12-16", questions, _TOTALS)
+
+    assert "**Question Status:** 1 `` <b>x</b> `y` ``" in md
+    assert "&lt;b&gt;x&lt;/b&gt;" in html
+
+
+def test_an_all_ok_run_adds_no_status_line():
+    """A clean run, and an artifact older than the status field, render as before."""
+    legacy = _ok_row()
+    del legacy["status"]
+    questions = {"q1": _ok_row(), "q2": legacy}
+
+    md = format_markdown_output(_CONFIG, "bench", "2026-12-16", questions, _TOTALS)
+    html = format_html_output(_CONFIG, "bench", "2026-12-16", questions, _TOTALS)
+
+    assert "Question Status" not in md
+    assert "Question Status" not in html
+
+
 def test_markdown_still_renders_the_retrieval_section_when_the_metrics_are_there():
     """0.0 accuracy is a measured floor result; the guard must not hide it."""
     md = format_markdown_output(

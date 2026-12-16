@@ -556,6 +556,14 @@ def format_html_output(
     ]
 
     # Header
+    tally = status_tally(questions)
+    status_html = (
+        "<p><strong>Question Status:</strong> "
+        + ", ".join(f"{n} {html.escape(status)}" for n, status in tally)
+        + "</p>"
+        if tally
+        else ""
+    )
     html_parts.append(
         f"""
     <div class="header">
@@ -563,6 +571,7 @@ def format_html_output(
         <p><strong>Configuration:</strong> {config_name}</p>
         <p><strong>Timestamp:</strong> {timestamp}</p>
         <p><strong>Questions Processed:</strong> {len(questions)}</p>
+        {status_html}
     </div>
     {format_provenance_html(provenance)}
 """
@@ -1291,6 +1300,23 @@ def format_provenance_markdown(provenance):
     return "\n".join(lines)
 
 
+def status_tally(questions):
+    """``[(count, status), ...]`` per run status, ``ok`` first; ``None`` if all ok.
+
+    A row with no ``status`` counts as ``ok``, the harness's own reading of an
+    artifact older than the field, so a clean run's report is unchanged. A
+    ``step_limit`` row (#840), like ``failed`` and ``degraded``, is left out of the
+    RAGAS means; the count beside them says how many rows they do not cover.
+    """
+    counts = {}
+    for row in questions.values():
+        status = str(row.get("status", "ok")) if isinstance(row, dict) else "ok"
+        counts[status] = counts.get(status, 0) + 1
+    if set(counts) <= {"ok"}:
+        return None
+    return [(counts[s], s) for s in sorted(counts, key=lambda s: (s != "ok", s))]
+
+
 def format_markdown_output(
     config_data, config_name, timestamp, questions, total_results, provenance=None
 ):
@@ -1308,6 +1334,11 @@ def format_markdown_output(
         f"**Timestamp:** {md_escape(timestamp)}  ",
         f"**Questions Processed:** {len(questions)}",
     ]
+    tally = status_tally(questions)
+    if tally:
+        parts[-1] += "  "
+        cells = ", ".join(f"{n} {code_span(status)}" for n, status in tally)
+        parts.append(f"**Question Status:** {cells}")
 
     provenance_md = format_provenance_markdown(provenance)
     if provenance_md:

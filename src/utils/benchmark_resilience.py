@@ -16,6 +16,9 @@ from typing import Any, Dict, Optional, Sequence, Tuple
 OK = "ok"
 FAILED = "failed"  # answering or scoring raised
 DEGRADED = "degraded"  # answered, but the agent marked a context-overflow degradation
+# The agent ran out of steps (``recursion_limit``); the answer is its wrap-up text,
+# which describes the attempt rather than answering the question (#840).
+STEP_LIMIT = "step_limit"
 
 # Metadata markers set by the agent's context-overflow handling (base_react:
 # ``_handle_context_overflow`` sets ``error_type="context_overflow"`` on the
@@ -30,18 +33,37 @@ BANK_SLICE_FIELDS: Tuple[str, ...] = ("anchor_type", "difficulty")
 
 
 def classify_metadata(metadata: Optional[Dict[str, Any]]) -> str:
-    """Return ``DEGRADED`` if the agent marked a context-overflow, else ``OK``.
+    """Return the per-question status the agent's output metadata implies.
 
-    A degraded answer was produced on truncated context (or is a plain
-    context-limit fallback), so it must be distinguishable from a clean,
-    full-context success.
+    ``DEGRADED``: the agent marked a context overflow. The answer was produced on
+    truncated context (or is a plain context-limit fallback), so it must be
+    distinguishable from a clean, full-context success.
+
+    ``STEP_LIMIT``: the agent hit its recursion limit and the answer is the wrap-up
+    ``BaseReActAgent._handle_recursion_limit_error`` produced
+    (``recursion_exhausted`` in its metadata). Like a degraded row it is not a
+    clean success, so it is kept out of RAGAS and source scoring (#840).
+
+    ``OK`` otherwise.
     """
     md = metadata or {}
     if md.get("error_type") in _DEGRADED_ERROR_TYPES:
         return DEGRADED
     if md.get("context_overflow_retry"):
         return DEGRADED
+    if md.get("recursion_exhausted"):
+        return STEP_LIMIT
     return OK
+
+
+def status_counts(question_wise_results: Dict[str, Any]) -> Dict[str, int]:
+    """How many rows carry each status. A row with no status counts as ``OK``,
+    the same reading ``is_scorable`` gives an artifact older than the field."""
+    counts: Dict[str, int] = {}
+    for row in question_wise_results.values():
+        status = row.get("status", OK) if isinstance(row, dict) else OK
+        counts[status] = counts.get(status, 0) + 1
+    return counts
 
 
 def bank_slice_fields(question_item: Any) -> Dict[str, Any]:

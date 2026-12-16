@@ -41,6 +41,9 @@ from src.archi.pipelines.agents.utils.thinking_gate import (
     hold_visible,
     provider_emits_thinking,
 )
+from src.archi.pipelines.agents.utils.transcript_recorder import (
+    GraphTranscriptRecorder,
+)
 from src.archi.providers import get_model
 from src.archi.providers.base import ProviderType
 from src.archi.utils.output_dataclass import PipelineOutput
@@ -415,8 +418,10 @@ class BaseReActAgent:
         logger.debug("Agent refreshed, invoking now")
         recursion_limit = self._recursion_limit()
         invoke_config: Dict[str, Any] = {"recursion_limit": recursion_limit}
-        if callbacks is not None:
-            invoke_config["callbacks"] = list(callbacks)
+        # The graph returns no state when it hits the recursion limit; the
+        # recorder keeps it, so the wrap-up keeps its transcript (#840).
+        transcript = GraphTranscriptRecorder(agent_inputs.get("messages"))
+        invoke_config["callbacks"] = [*(callbacks or []), transcript]
         try:
             answer_output = self.agent.invoke(agent_inputs, invoke_config)
             logger.debug("Agent invocation completed")
@@ -435,7 +440,7 @@ class BaseReActAgent:
             return self._handle_recursion_limit_error(
                 error=exc,
                 recursion_limit=recursion_limit,
-                latest_messages=[],
+                latest_messages=transcript.messages,
                 agent_inputs=agent_inputs,
             )
         except Exception as exc:
