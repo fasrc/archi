@@ -313,9 +313,23 @@ def test_a_retry_is_logged_without_the_api_key(caplog):
     with caplog.at_level(logging.WARNING):
         _model(server).invoke([HumanMessage("q")])
 
-    assert "rate-limited upstream" in caplog.text
+    assert "upstream error 429" in caplog.text
     assert "attempt 1 of 4" in caplog.text
     assert FAKE_KEY not in caplog.text
+
+
+def test_a_retry_log_leaves_out_the_upstream_message(caplog):
+    # The upstream message is provider text that the operator does not control;
+    # a provider that echoes request data must not put it in the service log.
+    leaky = {"code": 429, "message": f"rate-limited; key was {FAKE_KEY}"}
+    server = _Server(_error_event(leaky), _text_stream("ok"))
+
+    with caplog.at_level(logging.WARNING):
+        _model(server).invoke([HumanMessage("q")])
+
+    assert "upstream error 429" in caplog.text
+    assert FAKE_KEY not in caplog.text
+    assert "rate-limited; key was" not in caplog.text
 
 
 # --- the classifier ---------------------------------------------------------------

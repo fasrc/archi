@@ -115,6 +115,20 @@ after part of the answer has streamed is raised. The wait between attempts grows
 1–2 s to at most 30 s, with jitter. When `upstream_retries` is not set (or is `0`),
 the provider returns a plain `ChatOpenAI`, as before.
 
+Limits:
+
+- Each retry adds a wait. With `upstream_retries: 3`, a call that fails every time
+  waits up to 14 s more before it raises. A chat request that times out does not
+  stop the retries that are in progress, so keep the count low on a live chat.
+- The retry log line gives the error code, the model and the attempt. It does not
+  copy the upstream message, because that text comes from the provider. The final
+  error, if every attempt fails, still carries the message.
+- The retry covers the Chat Completions API only. `langchain_openai` uses the
+  Responses API for model names that contain `gpt-5.2-pro` or `codex`, and when
+  `extra_kwargs` sets `use_responses_api`, `reasoning`, `include` or `truncation`.
+  On that API, a rate limit after the response starts can come back as an empty
+  answer, with or without `upstream_retries`.
+
 !!! note "A pinned host has only its own rate limit"
     OpenRouter's `provider` request field with one host in `order` and
     `allow_fallbacks: false` sends every request to that host. When that host is

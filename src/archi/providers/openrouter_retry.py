@@ -87,15 +87,15 @@ class OpenRouterRetryChat(ChatOpenAI):
         if code is None or attempt > self.upstream_retries:
             return None
         delay = _delay(attempt)
-        body = _error_body(exc) or {}
+        # The upstream message is provider text and can echo request data, so
+        # only the code goes to the log. A final failure still raises it.
         logger.warning(
             "OpenRouter upstream error %d before the first chunk for %s "
-            "(attempt %d of %d): %s; retrying in %.1f s",
+            "(attempt %d of %d); retrying in %.1f s",
             code,
             self.model_name,
             attempt,
             self.upstream_retries + 1,
-            body.get("message", ""),
             delay,
         )
         return delay
