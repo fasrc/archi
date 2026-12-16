@@ -133,6 +133,24 @@ class TestGetModelBasedSecrets:
 
         assert secrets == {"HUIT_API_KEY"}
 
+    def test_openrouter_benchmark_provider_requires_openrouter_api_key(self, tmp_path):
+        """An OpenRouter answering model needs its key inside the benchmark container.
+
+        The provider reads ``OPENROUTER_API_KEY`` through ``read_secret``; unless the
+        deploy step lists it as required, no secret file is written or mounted and
+        every answering call fails with an authentication error.
+        """
+        config_manager = _config_manager(
+            configs=[
+                {"services": {"benchmarking": {"provider": "OpenRouter"}}},
+            ]
+        )
+        manager = _manager(tmp_path, config_manager=config_manager)
+
+        secrets = manager._get_model_based_secrets()
+
+        assert secrets == {"OPENROUTER_API_KEY"}
+
     def test_huit_bedrock_as_the_ragas_evaluator_requires_huit_api_key(self, tmp_path):
         """The evaluator arm of the provider check, not just the SUT arm.
 
