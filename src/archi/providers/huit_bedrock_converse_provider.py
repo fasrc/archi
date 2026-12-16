@@ -40,7 +40,7 @@ from typing import (
 
 import requests
 from langchain_core.callbacks.manager import CallbackManagerForLLMRun
-from langchain_core.language_models import LanguageModelInput
+from langchain_core.language_models import LangSmithParams, LanguageModelInput
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import (
     AIMessage,
@@ -449,6 +449,16 @@ class HuitBedrockConverseChat(BaseChatModel):
             "base_url": self.base_url,
             "max_tokens": self.max_tokens,
         }
+
+    def _get_ls_params(
+        self, stop: Optional[List[str]] = None, **kwargs: Any
+    ) -> LangSmithParams:
+        # LangChain names the model only from a `model` or `model_name` field, and
+        # tracing (Phoenix's llm.model_name) reads that name (#846).
+        params = super()._get_ls_params(stop=stop, **kwargs)
+        if self.model_id:
+            params["ls_model_name"] = self.model_id
+        return params
 
     def bind_tools(
         self,
