@@ -33,6 +33,10 @@ from src.archi.pipelines.agents.utils.context_budget import positive_int
 from src.archi.pipelines.agents.utils.context_middleware import (
     build_context_middleware,
 )
+from src.archi.pipelines.agents.utils.graph_state import (
+    LastState,
+    invoke_keeping_state,
+)
 from src.archi.pipelines.agents.utils.history_utils import infer_speaker
 from src.archi.pipelines.agents.utils.mcp_utils import AsyncLoopThread
 from src.archi.pipelines.agents.utils.prompt_utils import get_role_context, read_prompt
@@ -417,8 +421,13 @@ class BaseReActAgent:
         invoke_config: Dict[str, Any] = {"recursion_limit": recursion_limit}
         if callbacks is not None:
             invoke_config["callbacks"] = list(callbacks)
+        # The graph returns no state when it hits the recursion limit; keep the
+        # last committed one so the wrap-up keeps its transcript (#840).
+        last_state = LastState()
         try:
-            answer_output = self.agent.invoke(agent_inputs, invoke_config)
+            answer_output = invoke_keeping_state(
+                self.agent, agent_inputs, invoke_config, last_state
+            )
             logger.debug("Agent invocation completed")
             logger.debug(answer_output)
             messages = self._extract_messages(answer_output)
@@ -435,7 +444,7 @@ class BaseReActAgent:
             return self._handle_recursion_limit_error(
                 error=exc,
                 recursion_limit=recursion_limit,
-                latest_messages=[],
+                latest_messages=last_state.messages,
                 agent_inputs=agent_inputs,
             )
         except Exception as exc:

@@ -20,6 +20,7 @@ from src.utils.benchmark_resilience import (
     DEGRADED,
     FAILED,
     OK,
+    STEP_LIMIT,
     build_failure_entry,
     build_ragas_aggregates,
     build_source_aggregates,
@@ -27,6 +28,7 @@ from src.utils.benchmark_resilience import (
     is_scorable,
     scorable_items,
     source_hits,
+    status_counts,
 )
 from src.utils.benchmark_schema import RAGAS_METRIC_NAMES
 
@@ -45,6 +47,37 @@ def test_context_overflow_fallback_is_degraded():
 
 def test_context_overflow_retry_is_degraded():
     assert classify_metadata({"context_overflow_retry": True}) == DEGRADED
+
+
+def test_recursion_limit_wrap_up_is_step_limit_not_ok():
+    """#840: the agent's step-limit wrap-up is not an answer to the question.
+
+    The metadata is what ``BaseReActAgent._recursion_metadata`` sets.
+    """
+    metadata = {
+        "event_type": "final",
+        "recursion_exhausted": True,
+        "recursion_limit": 50,
+        "error": "Recursion limit of 50 reached",
+    }
+    assert classify_metadata(metadata) == STEP_LIMIT
+    assert STEP_LIMIT != OK
+
+
+def test_a_false_recursion_marker_stays_ok():
+    assert classify_metadata({"recursion_exhausted": False}) == OK
+
+
+def test_status_counts_tally_every_status_and_treat_unmarked_rows_as_ok():
+    qwr = {
+        "question_1": {"status": OK},
+        "question_2": {"status": STEP_LIMIT},
+        "question_3": {"status": STEP_LIMIT},
+        "question_4": {"status": FAILED},
+        "question_5": {},  # a legacy row with no status reads as ok
+    }
+    assert status_counts(qwr) == {OK: 2, STEP_LIMIT: 2, FAILED: 1}
+    assert status_counts({}) == {}
 
 
 # --- build_failure_entry: exception capture ---------------------------------
@@ -180,6 +213,20 @@ def test_answer_and_score_degraded_is_excluded():
     # and it must NOT stamp `matched` onto its sources (Codex F4), or the HTML
     # report would show a truncated-context answer as source-correct.
     assert "matched" not in bundle["q_results"]["reference_sources_metadata"][0]
+
+
+def test_answer_and_score_step_limit_row_is_not_ok_and_not_judged():
+    """#840: a step-limit wrap-up is recorded as such and kept out of RAGAS."""
+    agent = _StubBenchmarker(
+        chain=lambda **kw: _result(
+            answer="1. Summary of the attempt: the agent searched ...",
+            metadata={"event_type": "final", "recursion_exhausted": True},
+        )
+    )
+    bundle = agent._answer_and_score_question(_QITEM, 1, _MODES)
+    assert bundle["q_results"]["status"] == STEP_LIMIT
+    assert bundle["dataset_result"] is None
+    assert bundle["matches"] is None
 
 
 def test_answer_and_score_exception_is_isolated():

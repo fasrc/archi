@@ -549,6 +549,7 @@ def format_html_output(
             /* Unscored: deliberately not on the red-amber-green scale — it is
                the absence of a grade, not a bad one. */
             .score-na { color: #6c757d; font-size: 0.6em; }
+            .score-na-line { color: #6c757d; }
         </style>
     </head>
     <body>
@@ -556,6 +557,14 @@ def format_html_output(
     ]
 
     # Header
+    tally = status_tally(questions)
+    status_html = (
+        "<p><strong>Question Status:</strong> "
+        + ", ".join(f"{n} {html.escape(status)}" for n, status in tally)
+        + "</p>"
+        if tally
+        else ""
+    )
     html_parts.append(
         f"""
     <div class="header">
@@ -563,6 +572,7 @@ def format_html_output(
         <p><strong>Configuration:</strong> {config_name}</p>
         <p><strong>Timestamp:</strong> {timestamp}</p>
         <p><strong>Questions Processed:</strong> {len(questions)}</p>
+        {status_html}
     </div>
     {format_provenance_html(provenance)}
 """
@@ -627,13 +637,23 @@ def format_html_output(
         # questions retrieved documents and none retrieved zero, yet the report
         # announced "19 Incorrect (no sources found)", inviting the reader to
         # diagnose a retrieval outage that had not happened.
-        ret_incorrect = ret_total - ret_correct - ret_partial
+        ret_unscored = unscored_source_rows(questions)
+        ret_incorrect = max(ret_total - ret_correct - ret_partial - ret_unscored, 0)
         if ret_incorrect > 0:
             html_parts.append(
                 f"""
                 <div class="metric-item">
                     <div class="metric-value score-low">{ret_incorrect}</div>
                     <div class="metric-label">Incorrect (no expected sources retrieved)</div>
+                </div>
+            """
+            )
+        if ret_unscored > 0:
+            html_parts.append(
+                f"""
+                <div class="metric-item">
+                    <div class="metric-value score-na-line">{ret_unscored}</div>
+                    <div class="metric-label">Not scored (run status not ok, counted as a miss)</div>
                 </div>
             """
             )
@@ -676,6 +696,12 @@ def format_html_output(
         html_parts.append(f'<div class="section">')
         html_parts.append(f'<div class="section-title">❓ Question</div>')
         html_parts.append(f'<p>{q_data["question"]}</p>')
+        unscored = unscored_status(q_data)
+        if unscored:
+            html_parts.append(
+                f"<p><strong>Run Status:</strong> {html.escape(unscored)}"
+                " (not scored)</p>"
+            )
         html_parts.append(f"</div>")
 
         # reference sources
@@ -716,7 +742,11 @@ def format_html_output(
             retrieval_status = "partial"
 
         if expected_sources:
-            if retrieval_status == "full":
+            if unscored:
+                status_class = "score-na-line"
+                status_icon = "➖"
+                status_text = "NOT SCORED"
+            elif retrieval_status == "full":
                 status_class = "score-high"
                 status_icon = "✅"
                 status_text = "FULLY CORRECT"
@@ -1291,6 +1321,49 @@ def format_provenance_markdown(provenance):
     return "\n".join(lines)
 
 
+def status_tally(questions):
+    """``[(count, status), ...]`` per run status, ``ok`` first; ``None`` if all ok.
+
+    A row with no ``status`` counts as ``ok``, the harness's own reading of an
+    artifact older than the field, so a clean run's report is unchanged. A
+    ``step_limit`` row (#840), like ``failed`` and ``degraded``, is left out of the
+    RAGAS means; the count beside them says how many rows they do not cover.
+    """
+    counts = {}
+    for row in questions.values():
+        status = str(row.get("status", "ok")) if isinstance(row, dict) else "ok"
+        counts[status] = counts.get(status, 0) + 1
+    if set(counts) <= {"ok"}:
+        return None
+    return [(counts[s], s) for s in sorted(counts, key=lambda s: (s != "ok", s))]
+
+
+def unscored_status(q_data):
+    """The row's status when it is not ``ok``, else ``None``.
+
+    Such a row (``failed``, ``degraded``, ``step_limit``) is never source-scored or
+    judged, so it carries no ``matched`` flag. Its retrieval is "not scored": an
+    absent flag read as a miss would print a result nobody measured.
+    """
+    status = q_data.get("status", "ok") if isinstance(q_data, dict) else "ok"
+    return None if status == "ok" else str(status)
+
+
+def unscored_source_rows(questions):
+    """Rows the harness counts in the source denominator but never matched.
+
+    A row that is not ``ok`` and declares expected sources stays in
+    ``source_scored_count`` with no hit, so it lands in the "Incorrect" residual
+    although nothing was measured. A ``failed`` row carries no source metadata,
+    so the report cannot tell whether it declared any; it stays in the residual.
+    """
+    return sum(
+        1
+        for row in questions.values()
+        if unscored_status(row) and row.get("reference_sources_metadata")
+    )
+
+
 def format_markdown_output(
     config_data, config_name, timestamp, questions, total_results, provenance=None
 ):
@@ -1308,6 +1381,11 @@ def format_markdown_output(
         f"**Timestamp:** {md_escape(timestamp)}  ",
         f"**Questions Processed:** {len(questions)}",
     ]
+    tally = status_tally(questions)
+    if tally:
+        parts[-1] += "  "
+        cells = ", ".join(f"{n} {code_span(status)}" for n, status in tally)
+        parts.append(f"**Question Status:** {cells}")
 
     provenance_md = format_provenance_markdown(provenance)
     if provenance_md:
@@ -1336,10 +1414,16 @@ def format_markdown_output(
             )
         # A residual over the EXPECTED sources — questions where none of the
         # expected sources were retrieved, NOT questions with zero retrieval.
-        ret_incorrect = ret_total - ret_correct - ret_partial
+        ret_unscored = unscored_source_rows(questions)
+        ret_incorrect = max(ret_total - ret_correct - ret_partial - ret_unscored, 0)
         if ret_incorrect > 0:
             parts.append(
                 f"- **Incorrect** (no expected sources retrieved): {ret_incorrect}"
+            )
+        if ret_unscored > 0:
+            parts.append(
+                "- **Not scored** (run status not `ok`, counted as a miss above): "
+                f"{ret_unscored}"
             )
 
     if "RAGAS" in modes and total_results:
@@ -1362,6 +1446,9 @@ def format_markdown_output(
         parts += ["", "---", "", f"## Question {i}: {md_escape(qid)}"]
 
         parts += ["", "### ❓ Question", "", md_escape(q_data["question"])]
+        unscored = unscored_status(q_data)
+        if unscored:
+            parts += ["", f"**Run Status:** {code_span(unscored)} (not scored)"]
 
         reference_sources_metadata = q_data.get("reference_sources_metadata", [])
         reference_sources_match_fields = q_data.get(
@@ -1396,7 +1483,9 @@ def format_markdown_output(
             retrieval_status = "partial"
 
         if expected_sources:
-            if retrieval_status == "full":
+            if unscored:
+                status_line = "➖ NOT SCORED"
+            elif retrieval_status == "full":
                 status_line = "✅ FULLY CORRECT"
             elif retrieval_status == "partial":
                 status_line = (

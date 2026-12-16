@@ -8,6 +8,7 @@ for artifacts that predate provenance stamping.
 
 from __future__ import annotations
 
+from src.utils.benchmark_resilience import build_source_aggregates
 from src.utils.generate_benchmark_report import (
     _format_seconds,
     format_html_output,
@@ -301,6 +302,97 @@ def test_the_two_reports_agree_on_the_retrieval_tally():
     assert "Fully Correct: 15/22" in html
     assert "- **Partially Correct** (some expected sources retrieved): 2" in md
     assert "- **Incorrect** (no expected sources retrieved): 5" in md
+
+
+def _step_limit_row():
+    row = _ok_row()
+    row["status"] = "step_limit"
+    row["answer"] = "1. Summary of the attempt: the agent searched ..."
+    return row
+
+
+def test_both_reports_count_the_step_limit_rows():
+    """#840: a run with step-limit wrap-ups says how many, next to the total."""
+    questions = {
+        "q1": _ok_row(),
+        "q2": _step_limit_row(),
+        "q3": _step_limit_row(),
+        "q4": {**_ok_row(), "status": "failed"},
+    }
+
+    md = format_markdown_output(_CONFIG, "bench", "2026-12-16", questions, _TOTALS)
+    html = format_html_output(_CONFIG, "bench", "2026-12-16", questions, _TOTALS)
+
+    assert "**Question Status:** 1 ` ok `, 1 ` failed `, 2 ` step_limit `" in md
+    assert "<strong>Question Status:</strong> 1 ok, 1 failed, 2 step_limit" in html
+
+
+def test_a_status_from_the_artifact_cannot_inject_markup():
+    questions = {"q1": {**_ok_row(), "status": "<b>x</b> `y`"}}
+
+    md = format_markdown_output(_CONFIG, "bench", "2026-12-16", questions, _TOTALS)
+    html = format_html_output(_CONFIG, "bench", "2026-12-16", questions, _TOTALS)
+
+    assert "**Question Status:** 1 `` <b>x</b> `y` ``" in md
+    assert "&lt;b&gt;x&lt;/b&gt;" in html
+
+
+def test_an_unscored_row_is_not_shown_as_a_retrieval_miss():
+    """A step-limit row is never source-scored, so no `matched` flag exists. It
+    retrieved the expected page here; "INCORRECT" would be a claim nobody
+    measured (adversarial review)."""
+    row = _step_limit_row()
+    for source in row["reference_sources_metadata"]:
+        source.pop("matched", None)
+    questions = {"q1": row}
+
+    md = format_markdown_output(_CONFIG, "bench", "2026-12-16", questions, _TOTALS)
+    html = format_html_output(_CONFIG, "bench", "2026-12-16", questions, _TOTALS)
+
+    assert "**Run Status:** ` step_limit ` (not scored)" in md
+    assert "**Status:** ➖ NOT SCORED" in md
+    assert "INCORRECT" not in md
+    assert "Run Status:</strong> step_limit (not scored)" in html
+    assert "NOT SCORED" in html
+    assert "INCORRECT" not in html
+
+
+def test_the_retrieval_summary_counts_unscored_rows_apart_from_misses():
+    """A step-limit row stays in the harness's source denominator with no hit.
+    It is not a measured miss, so it gets its own line (adversarial review
+    round 2)."""
+    hit = _ok_row()
+    miss = _ok_row()
+    miss["reference_sources_metadata"] = [
+        {"url": "https://docs.example/slurm", "matched": False}
+    ]
+    unscored = _step_limit_row()
+    unscored["reference_sources_metadata"] = [{"url": "https://docs.example/slurm"}]
+    questions = {"q1": hit, "q2": miss, "q3": unscored}
+    totals = build_source_aggregates(relative_hits=1, strict_hits=1, total_count=3)
+
+    md = format_markdown_output(_CONFIG, "bench", "2026-12-16", questions, totals)
+    html = format_html_output(_CONFIG, "bench", "2026-12-16", questions, totals)
+
+    assert "- **Fully Correct:** 1/3 (33.3%)" in md
+    assert "- **Incorrect** (no expected sources retrieved): 1" in md
+    assert "- **Not scored** (run status not `ok`, counted as a miss above): 1" in md
+    assert "Not scored (run status not ok, counted as a miss)" in html
+
+
+def test_an_all_ok_run_adds_no_status_line():
+    """A clean run, and an artifact older than the status field, render as before."""
+    legacy = _ok_row()
+    del legacy["status"]
+    questions = {"q1": _ok_row(), "q2": legacy}
+
+    md = format_markdown_output(_CONFIG, "bench", "2026-12-16", questions, _TOTALS)
+    html = format_html_output(_CONFIG, "bench", "2026-12-16", questions, _TOTALS)
+
+    assert "Question Status" not in md
+    assert "Question Status" not in html
+    assert "Run Status" not in md
+    assert "Run Status" not in html
 
 
 def test_markdown_still_renders_the_retrieval_section_when_the_metrics_are_there():

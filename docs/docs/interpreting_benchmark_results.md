@@ -761,7 +761,7 @@ def load(path, arm=0):
     return {
         row["question"]: row
         for row in results["single_question_results"].values()
-        if row.get("status", "ok") == "ok"          # drop degraded/failed rows
+        if row.get("status", "ok") == "ok"          # drop failed/degraded/step_limit rows
     }
 
 def real(x):                        # a usable score: not null, not NaN
@@ -840,7 +840,9 @@ bench_out/benchmarking-<name>-<timestamp>.json
     └── single_question_results
         └── question_<n>
             ├── question       # join on THIS, not the key (G5)
-            ├── status         # "ok" | "degraded" | ...
+            ├── status         # "ok" | "failed" | "degraded" | "step_limit"
+            │                  #   step_limit: the agent hit recursion_limit; the
+            │                  #   answer is its wrap-up, messages keep its tool calls
             ├── anchor_type    # anchors only: easy_retrieve|reasoning|should_refuse
             ├── difficulty     # bank rows only: easy|medium|hard
             │                  #   the harness started writing this in the change closing #431
