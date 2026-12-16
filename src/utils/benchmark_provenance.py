@@ -122,6 +122,7 @@ KEY_SETTING_PATHS: Tuple[str, ...] = (
     "services.chat_app.context_editing",
     "services.chat_app.default_model",
     "services.chat_app.default_provider",
+    "services.chat_app.max_tool_calls_per_turn",
     "services.chat_app.recursion_limit",
     "services.benchmarking.agent_class",
     "services.benchmarking.agent_md_file",

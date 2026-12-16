@@ -45,6 +45,9 @@ from src.archi.pipelines.agents.utils.thinking_gate import (
     hold_visible,
     provider_emits_thinking,
 )
+from src.archi.pipelines.agents.utils.tool_call_cap import (
+    build_tool_call_cap_middleware,
+)
 from src.archi.providers import get_model
 from src.archi.providers.base import ProviderType
 from src.archi.utils.output_dataclass import PipelineOutput
@@ -1615,7 +1618,7 @@ class BaseReActAgent:
         # `context_windows` entry and label the absent-bound warning `None/None`
         # — the one message an operator gets when nothing is installed.
         provider, model_id = self._effective_provider_model()
-        return build_context_middleware(
+        context = build_context_middleware(
             model=self.agent_llm,
             context_window=self._get_model_context_window(),
             config=self.config,
@@ -1625,6 +1628,12 @@ class BaseReActAgent:
             model_id=model_id,
             declared_window_applies=not self._is_request_local,
         )
+        # The cap goes last, so it is the innermost middleware: it writes the
+        # request that the context bound already reduced as text (#839).
+        cap = build_tool_call_cap_middleware(
+            config=self.config, pipeline_config=self.pipeline_config
+        )
+        return context + cap
 
     def _store_documents(self, stage: str, docs: Sequence[Document]) -> None:
         """Centralised helper used by tools to record documents into the active memory."""
@@ -2413,8 +2422,12 @@ class BaseReActAgent:
         input_messages = []
         if agent_inputs and isinstance(agent_inputs, dict):
             input_messages = agent_inputs.get("messages") or []
+        # The stream handlers pass only the messages they emitted, which can hold
+        # no question; the step notes used to carry it, so read the inputs (#839).
         user_question = (
-            self._last_user_message_content(messages or input_messages) or "Unavailable"
+            self._last_user_message_content(messages)
+            or self._last_user_message_content(input_messages)
+            or "Unavailable"
         )
 
         conversation_snippets = []
@@ -2422,7 +2435,6 @@ class BaseReActAgent:
             conversation_snippets.append(f"- {self._format_message(msg)}")
 
         memory = self.active_memory
-        notes = memory.intermediate_steps() if memory else []
         document_summaries: List[str] = []
         if memory:
             for doc in memory.unique_documents()[:5]:
@@ -2436,12 +2448,18 @@ class BaseReActAgent:
                 snippet = (doc.page_content or "")[:400]
                 document_summaries.append(f"- {location}: {snippet}")
 
+        # #839: the reply is returned to the user as the answer, so ask for an
+        # answer only. The old prompt asked for a summary of the attempt and a
+        # note about the limit, and models wrote exactly that. The step notes and
+        # the error text are left out for the same reason; the run's metadata
+        # still records the limit (`_recursion_metadata`).
         prompt_sections: List[str] = [
             (
-                "You are finalizing an interrupted ReAct agent run. The graph hit its recursion limit "
-                f"({recursion_limit}) and can no longer call tools. Provide one concise wrap-up response: "
-                "summarize what was attempted, cite retrieved evidence briefly, and answer the user's request "
-                "as best as possible. Do NOT call tools."
+                "You cannot call tools now. Answer the user's request directly, using "
+                "only the conversation and the retrieved documents below. If they do "
+                "not contain the answer, say plainly that the documentation does not "
+                "cover this question. Do not describe the searches, the steps or why "
+                "the run stopped."
             ),
             f"User request or latest message:\n{user_question}",
         ]
@@ -2450,21 +2468,8 @@ class BaseReActAgent:
                 "Recent conversation (latest last):\n"
                 + "\n".join(conversation_snippets)
             )
-        if notes:
-            prompt_sections.append(
-                "Notes / steps recorded:\n" + "\n".join(f"- {n}" for n in notes)
-            )
         if document_summaries:
             prompt_sections.append(
                 "Retrieved documents (truncated):\n" + "\n".join(document_summaries)
             )
-        error_text = str(error) if error else ""
-        if error_text:
-            prompt_sections.append(f"Error detail: {error_text}")
-        prompt_sections.append(
-            "Respond with:\n"
-            "1) Brief summary of what was attempted.\n"
-            "2) Best possible answer using the above context.\n"
-            f"3) Explicitly note that the run stopped after hitting the recursion limit {recursion_limit}."
-        )
         return "\n\n".join(prompt_sections)

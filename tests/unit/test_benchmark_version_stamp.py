@@ -285,6 +285,10 @@ class TestSettingsAtPaths:
         """The setting the bench-8192 artifact misattributed."""
         assert "services.chat_app.context_editing" in KEY_SETTING_PATHS
 
+    def test_the_default_paths_cover_the_tool_call_cap(self):
+        """#839: the cap decides which questions an arm can finish."""
+        assert "services.chat_app.max_tool_calls_per_turn" in KEY_SETTING_PATHS
+
     def test_the_default_paths_cover_the_sweep_arm(self):
         """What the fasrc-cannon arms actually varied."""
         assert "services.benchmarking.agent_md_file" in KEY_SETTING_PATHS

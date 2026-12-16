@@ -16,6 +16,8 @@ import pytest
 import yaml
 from jinja2 import ChainableUndefined, Environment, PackageLoader, select_autoescape
 
+KNOBS = ["force_initial_retrieval", "tool_budgets", "max_tool_calls_per_turn"]
+
 
 def _render(chat_app):
     # Mirror the env in src/cli/cli_main.py (PackageLoader + ChainableUndefined).
@@ -44,14 +46,21 @@ def test_tool_budgets_survive_unchanged():
     assert chat_app["tool_budgets"] == declared
 
 
-@pytest.mark.parametrize("key", ["force_initial_retrieval", "tool_budgets"])
+def test_max_tool_calls_per_turn_survives_as_an_integer():
+    """#839: the turn-level tool-call cap reaches the agent as written."""
+    chat_app = _render({"max_tool_calls_per_turn": 6})
+
+    assert chat_app["max_tool_calls_per_turn"] == 6
+
+
+@pytest.mark.parametrize("key", KNOBS)
 def test_undeclared_key_is_left_out(key):
     chat_app = _render({"recursion_limit": 50})
 
     assert key not in chat_app
 
 
-@pytest.mark.parametrize("key", ["force_initial_retrieval", "tool_budgets"])
+@pytest.mark.parametrize("key", KNOBS)
 def test_null_key_is_left_out(key):
     chat_app = _render({key: None})
 
