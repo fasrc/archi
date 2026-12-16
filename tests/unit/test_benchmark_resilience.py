@@ -256,6 +256,65 @@ def test_answer_and_score_draft_row_display_safe_but_ragas_reference_raw():
     assert bundle["dataset_result"]["reference"] == ""
 
 
+# --- the answering model's usage per question (#835) -------------------------
+
+
+def _model_call(callbacks, input_tokens, output_tokens):
+    """What the agent's chat model does at the end of one call."""
+    from langchain_core.messages import AIMessage
+    from langchain_core.outputs import ChatGeneration, LLMResult
+
+    reply = AIMessage(
+        content="an answer",
+        usage_metadata={
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+            "total_tokens": input_tokens + output_tokens,
+        },
+    )
+    for callback in callbacks:
+        callback.on_llm_end(LLMResult(generations=[[ChatGeneration(message=reply)]]))
+
+
+def test_answer_and_score_records_the_answering_usage():
+    def chain(*, history, callbacks):
+        _model_call(callbacks, 900, 40)
+        _model_call(callbacks, 1200, 60)
+        return _result()
+
+    agent = _StubBenchmarker(chain=chain)
+    agent._chain_kwargs = {"default_provider": "openrouter", "default_model": "m"}
+
+    usage = agent._answer_and_score_question(_QITEM, 1, _MODES)["q_results"]["usage"]
+
+    assert (usage["input_tokens"], usage["output_tokens"]) == (2100, 100)
+    assert (usage["calls"], usage["unreported_calls"]) == (2, 0)
+    (entry,) = usage["by_model"]
+    assert (entry["provider"], entry["model"]) == ("openrouter", "m")
+
+
+def test_a_question_with_no_model_call_has_null_usage():
+    agent = _StubBenchmarker(chain=lambda **kw: _result())
+
+    bundle = agent._answer_and_score_question(_QITEM, 1, _MODES)
+
+    assert bundle["q_results"]["usage"] is None
+
+
+def test_a_failed_question_keeps_the_usage_it_spent():
+    def chain(*, history, callbacks):
+        _model_call(callbacks, 500, 10)
+        raise RuntimeError("context length is only 32768")
+
+    agent = _StubBenchmarker(chain=chain)
+
+    q_results = agent._answer_and_score_question(_QITEM, 1, _MODES)["q_results"]
+
+    assert q_results["status"] == FAILED
+    assert q_results["usage"]["input_tokens"] == 500
+    assert q_results["usage"]["calls"] == 1
+
+
 # --- pair_ab_results excludes failed/degraded rows (F4) ---------------------
 
 

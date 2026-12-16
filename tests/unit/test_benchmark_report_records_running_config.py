@@ -825,3 +825,53 @@ def test_judge_usage_is_none_when_ragas_did_not_run(tmp_path):
     record = ResultHandler.results[0]
     assert "judge_usage" in record
     assert record["judge_usage"] is None
+
+
+def _usage(input_tokens, output_tokens, calls=1, unreported=0):
+    entry = {
+        "provider": "openrouter",
+        "model": "openai/gpt-5-mini",
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "calls": calls,
+        "unreported_calls": unreported,
+    }
+    return {
+        **{k: v for k, v in entry.items() if k not in ("provider", "model")},
+        "by_model": [entry],
+    }
+
+
+def test_the_arm_records_the_answering_models_usage(tmp_path):
+    """#835: an arm stores the answering model's tokens beside the judge's."""
+    results = {
+        "question_1": {"status": "ok", "usage": _usage(900, 40)},
+        "question_2": {"status": "failed", "usage": _usage(300, 0, calls=2)},
+        "question_3": {"status": "failed"},
+    }
+
+    ResultHandler.handle_results(
+        _write(tmp_path, _ragas_config(modes=("SOURCES",))),
+        results,
+        {},
+        running_config=None,
+        modes_executed={"SOURCES"},
+    )
+
+    usage = ResultHandler.results[0]["answer_usage"]
+    assert (usage["input_tokens"], usage["output_tokens"]) == (1200, 40)
+    assert (usage["calls"], usage["unreported_calls"]) == (3, 0)
+
+
+def test_an_arm_with_no_answering_usage_records_null(tmp_path):
+    ResultHandler.handle_results(
+        _write(tmp_path, _ragas_config(modes=("SOURCES",))),
+        {"question_1": {"status": "failed"}},
+        {},
+        running_config=None,
+        modes_executed={"SOURCES"},
+    )
+
+    record = ResultHandler.results[0]
+    assert "answer_usage" in record
+    assert record["answer_usage"] is None

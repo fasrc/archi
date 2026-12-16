@@ -394,13 +394,20 @@ class _RowBenchmarker(Benchmarker):
 def test_the_benchmark_row_is_step_limit_and_keeps_the_tool_calls():
     agent = _agent()
     bench = _RowBenchmarker(
-        chain=lambda history: agent.invoke(history=history, vectorstore=None)
+        # The benchmark passes callbacks= (its usage recorder, #835) like archi does.
+        chain=lambda history, **kwargs: agent.invoke(
+            history=history, vectorstore=None, **kwargs
+        ),
     )
     item = {"user_input": "What does Cannon CPU time cost?", "reference": "n/a"}
 
     row = bench._answer_and_score_question(item, 1, {"RAGAS"})["q_results"]
 
     assert row["status"] == STEP_LIMIT
+    # The four model turns inside the graph are recorded (#835); the wrap-up call
+    # runs after the graph and is not. The fake model reports no token counts.
+    assert row["usage"]["calls"] == row["usage"]["unreported_calls"] == 4
+    assert row["usage"]["input_tokens"] is None
     tool_calls = [m for m in row["messages"] if m["type"] == "tool_call"]
     assert [m["tool_args"] for m in tool_calls] == [
         "query 1",

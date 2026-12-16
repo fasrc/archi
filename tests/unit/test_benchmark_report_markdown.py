@@ -844,3 +844,64 @@ def test_markdown_shows_no_tag_line_for_artifact_without_embedding_tag_key():
     md = _provenance_md()
 
     assert "embedding model tag" not in md
+
+
+# --- the answering model's tokens (#835) ---------------------------------------
+
+_ANSWER_USAGE = {
+    "input_tokens": 2100,
+    "output_tokens": 100,
+    "calls": 2,
+    "unreported_calls": 0,
+    "by_model": [
+        {
+            "provider": "openrouter",
+            "model": "openai/gpt-5-mini",
+            "input_tokens": 2100,
+            "output_tokens": 100,
+            "calls": 2,
+            "unreported_calls": 0,
+        }
+    ],
+}
+
+
+def test_the_parser_carries_the_answering_usage():
+    from src.utils.benchmark_answer_usage import NOT_RECORDED
+    from src.utils.generate_benchmark_report import parse_benchmark_results
+
+    record = {"single_question_results": {}, "answer_usage": _ANSWER_USAGE}
+    *_, provenance = parse_benchmark_results([record], {})
+    assert provenance["answer_usage"] == _ANSWER_USAGE
+
+    *_, old = parse_benchmark_results([{"single_question_results": {}}], {})
+    assert old["answer_usage"] is NOT_RECORDED
+
+
+def test_markdown_shows_the_answering_tokens_before_the_questions():
+    md = format_markdown_output(
+        _CONFIG,
+        "ragas-bench",
+        "2026-08-28",
+        {"q": _ok_row()},
+        _TOTALS,
+        {**_PROVENANCE, "answer_usage": _ANSWER_USAGE},
+    )
+
+    assert "## 🪙 Answering-model tokens" in md
+    assert "| openrouter | `openai/gpt-5-mini` | 2,100 | 100 | 2 | 0 |" in md
+    assert md.index("Answering-model tokens") < md.index("Question 1: q")
+
+
+def test_markdown_has_no_token_section_for_an_artifact_without_the_field():
+    from src.utils.benchmark_answer_usage import NOT_RECORDED
+
+    for provenance in (
+        None,
+        _PROVENANCE,
+        {**_PROVENANCE, "answer_usage": NOT_RECORDED},
+    ):
+        md = format_markdown_output(
+            _CONFIG, "ragas-bench", "2026-08-28", {"q": _ok_row()}, _TOTALS, provenance
+        )
+        assert "Answering-model tokens" not in md

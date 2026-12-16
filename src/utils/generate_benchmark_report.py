@@ -183,6 +183,9 @@ def parse_benchmark_results(results, metadata):
         # recorded host.
         "host": metadata.get("host", _HOST_NOT_RECORDED),
         "host_captured_at": metadata.get("host_captured_at"),
+        # The answering model's tokens (#835): the sentinel means the artifact
+        # predates the field, None means no question recorded a model call.
+        "answer_usage": result.get("answer_usage", NOT_RECORDED),
     }
 
     return config_data, config_name, timestamp, questions, total_results, provenance
@@ -1026,6 +1029,77 @@ def code_span(text):
     return f"{ticks} {text} {ticks}"
 
 
+# --- the answering model's tokens (#835) -------------------------------------------
+# This CLI imports nothing from src, so it keeps its own copy of
+# llm_usage.CACHE_TOKEN_KEYS; test_benchmark_answer_usage.py pins the two together.
+CACHE_TOKEN_KEYS = ("cache_read_tokens", "cache_write_tokens")
+
+
+class _NotRecorded:
+    """The artifact predates ``answer_usage``: the report shows nothing for it."""
+
+    def __repr__(self):
+        return "NOT_RECORDED"
+
+
+NOT_RECORDED = _NotRecorded()
+
+
+def _usage_count(value):
+    return "not reported" if value is None else f"{value:,}"
+
+
+def _usage_row(provider, model, block, cache):
+    cells = [provider, model]
+    cells += [_usage_count(block["input_tokens"]), _usage_count(block["output_tokens"])]
+    if cache:
+        cells += [
+            _usage_count(block[key]) if key in block else "–"
+            for key in CACHE_TOKEN_KEYS
+        ]
+    cells += [str(block["calls"]), str(block["unreported_calls"])]
+    return "| " + " | ".join(cells) + " |"
+
+
+def format_answer_usage_markdown(usage):
+    """The "Answering-model tokens" section; empty for an artifact without the field.
+
+    ``None`` is a recorded reading (no question made a model call), so it gets the
+    section with a sentence; only ``NOT_RECORDED`` leaves the section out.
+    """
+    if usage is NOT_RECORDED:
+        return ""
+    lines = ["## 🪙 Answering-model tokens", ""]
+    if not isinstance(usage, dict):
+        lines.append("No answering-model call was recorded for this arm.")
+        return "\n".join(lines)
+
+    entries = usage.get("by_model") or []
+    cache = any(key in block for block in entries for key in CACHE_TOKEN_KEYS)
+    header = ["Provider", "Model", "Input", "Output"]
+    if cache:
+        header += ["Cache read", "Cache write"]
+    header += ["Calls", "Unreported calls"]
+    lines += ["| " + " | ".join(header) + " |", "|" + "---|" * len(header)]
+    for entry in entries:
+        # A table cell needs its pipes escaped even inside a code span.
+        model = str(entry["model"]).replace("`", "").replace("|", "\\|")
+        lines.append(
+            _usage_row(md_escape(entry["provider"]), f"`{model}`", entry, cache)
+        )
+    lines.append(_usage_row("**Total**", "", usage, cache))
+
+    unreported = usage.get("unreported_calls") or 0
+    if unreported:
+        noun = "call" if unreported == 1 else "calls"
+        lines += [
+            "",
+            f"{unreported} {noun} reported no usage; their tokens are not in the "
+            "counts above.",
+        ]
+    return "\n".join(lines)
+
+
 def _score_band(value, metric=None):
     """``"low"``, ``"medium"`` or ``"high"`` quality at the 0.5 / 0.7 thresholds.
 
@@ -1390,6 +1464,12 @@ def format_markdown_output(
     provenance_md = format_provenance_markdown(provenance)
     if provenance_md:
         parts += ["", provenance_md]
+
+    usage_md = format_answer_usage_markdown(
+        (provenance or {}).get("answer_usage", NOT_RECORDED)
+    )
+    if usage_md:
+        parts += ["", usage_md]
 
     if "SOURCES" in modes and _has_source_tally(total_results, questions):
         ret_accuracy = total_results.get("source_accuracy", None)

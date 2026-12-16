@@ -843,8 +843,9 @@ judge. Do not set `temperature` for Claude Haiku 5.5 or Sonnet 5.5: they reject 
 arms answer at the model's default sampling. Say so when comparing them with an arm that
 ran at a set temperature.
 
-The result file does not yet store the answering model's token counts (only `judge_usage`).
-The provider reports them on every reply, so they are visible in traces.
+The result file stores the answering model's token counts: `usage` on each question and
+`answer_usage` on each arm, beside `judge_usage`. See
+[Price a run from recorded tokens](evaluation.md#price-a-run-from-recorded-tokens).
 
 #### Tool calling and structured output on `huit_bedrock`
 

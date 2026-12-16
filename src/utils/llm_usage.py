@@ -39,6 +39,49 @@ def message_usage(message: Any) -> Optional[Tuple[int, int]]:
     return None
 
 
+# (key in usage_metadata["input_token_details"], key in a usage snapshot)
+_CACHE_DETAILS = (
+    ("cache_read", "cache_read_tokens"),
+    ("cache_creation", "cache_write_tokens"),
+)
+CACHE_TOKEN_KEYS = tuple(name for _, name in _CACHE_DETAILS)
+_COUNT_KEYS = ("input_tokens", "output_tokens", "calls", "unreported_calls")
+
+
+def message_cache_usage(message: Any) -> Dict[str, int]:
+    """Cache read and cache write counts, where the provider reports them (#835).
+
+    LangChain's ``usage_metadata["input_token_details"]`` carries them as
+    ``cache_read`` and ``cache_creation``. They are priced differently from plain
+    input, so a snapshot keeps them apart. A key is left out when not reported.
+    """
+    meta = getattr(message, "usage_metadata", None)
+    details = meta.get("input_token_details") if isinstance(meta, dict) else None
+    if not isinstance(details, dict):
+        return {}
+    return {
+        name: details[key]
+        for key, name in _CACHE_DETAILS
+        if _valid_count(details.get(key))
+    }
+
+
+def _usage_entry(provider: str, model: str, counts: Dict[str, int]) -> Dict[str, Any]:
+    entry: Dict[str, Any] = {"provider": provider, "model": model}
+    entry.update({key: counts[key] for key in _COUNT_KEYS})
+    entry.update({key: counts[key] for key in CACHE_TOKEN_KEYS if key in counts})
+    return entry
+
+
+def _usage_total(entries: List[Dict[str, Any]]) -> Dict[str, Any]:
+    total: Dict[str, Any] = {key: sum(e[key] for e in entries) for key in _COUNT_KEYS}
+    for key in CACHE_TOKEN_KEYS:
+        if any(key in e for e in entries):
+            total[key] = sum(e.get(key, 0) for e in entries)
+    total["by_model"] = entries
+    return total
+
+
 class UsageRecorder(BaseCallbackHandler):
     """Accumulates token usage from LLM calls via on_llm_end."""
 
@@ -60,14 +103,16 @@ class UsageRecorder(BaseCallbackHandler):
             for gen_list in response.generations:
                 model = self._default_model
                 counts: Optional[Tuple[int, int]] = None
+                cache: Dict[str, int] = {}
                 for gen in gen_list:
                     if not isinstance(gen, ChatGeneration):
                         continue
                     counts = message_usage(gen.message)
                     if counts is not None:
+                        cache = message_cache_usage(gen.message)
                         model = self._message_model(gen.message)
                         break
-                self._bump(self._provider, model, counts)
+                self._bump(self._provider, model, counts, cache)
 
     def _message_model(self, msg: Any) -> str:
         resp_meta = getattr(msg, "response_metadata", {}) or {}
@@ -80,6 +125,7 @@ class UsageRecorder(BaseCallbackHandler):
         provider: str,
         model: str,
         counts: Optional[Tuple[int, int]],
+        cache: Optional[Dict[str, int]] = None,
     ) -> None:
         key = (provider, model)
         if key not in self._by_model:
@@ -94,6 +140,8 @@ class UsageRecorder(BaseCallbackHandler):
         if counts is not None:
             entry["input_tokens"] += counts[0]
             entry["output_tokens"] += counts[1]
+            for name, value in (cache or {}).items():
+                entry[name] = entry.get(name, 0) + value
         else:
             entry["unreported_calls"] += 1
 
@@ -102,25 +150,12 @@ class UsageRecorder(BaseCallbackHandler):
         with self._lock:
             if not self._called:
                 return None
-            by_model: List[Dict[str, Any]] = []
-            for (provider, model), counts in sorted(self._by_model.items()):
-                by_model.append(
-                    {
-                        "provider": provider,
-                        "model": model,
-                        "input_tokens": counts["input_tokens"],
-                        "output_tokens": counts["output_tokens"],
-                        "calls": counts["calls"],
-                        "unreported_calls": counts["unreported_calls"],
-                    }
-                )
-            return {
-                "input_tokens": sum(e["input_tokens"] for e in by_model),
-                "output_tokens": sum(e["output_tokens"] for e in by_model),
-                "calls": sum(e["calls"] for e in by_model),
-                "unreported_calls": sum(e["unreported_calls"] for e in by_model),
-                "by_model": by_model,
-            }
+            return _usage_total(
+                [
+                    _usage_entry(provider, model, counts)
+                    for (provider, model), counts in sorted(self._by_model.items())
+                ]
+            )
 
 
 def sum_usage(
@@ -138,42 +173,22 @@ def sum_usage(
         any_real = True
         for entry in u.get("by_model", []):
             key = (entry["provider"], entry["model"])
-            if key not in by_model:
-                by_model[key] = {
-                    "input_tokens": 0,
-                    "output_tokens": 0,
-                    "calls": 0,
-                    "unreported_calls": 0,
-                }
-            acc = by_model[key]
-            acc["input_tokens"] += entry["input_tokens"]
-            acc["output_tokens"] += entry["output_tokens"]
-            acc["calls"] += entry["calls"]
-            acc["unreported_calls"] += entry["unreported_calls"]
+            acc = by_model.setdefault(key, {name: 0 for name in _COUNT_KEYS})
+            for name in _COUNT_KEYS:
+                acc[name] += entry[name]
+            for name in CACHE_TOKEN_KEYS:
+                if name in entry:
+                    acc[name] = acc.get(name, 0) + entry[name]
 
     if not any_real:
         return None
 
-    entries: List[Dict[str, Any]] = []
-    for (provider, model), counts in sorted(by_model.items()):
-        entries.append(
-            {
-                "provider": provider,
-                "model": model,
-                "input_tokens": counts["input_tokens"],
-                "output_tokens": counts["output_tokens"],
-                "calls": counts["calls"],
-                "unreported_calls": counts["unreported_calls"],
-            }
-        )
-
-    return {
-        "input_tokens": sum(e["input_tokens"] for e in entries),
-        "output_tokens": sum(e["output_tokens"] for e in entries),
-        "calls": sum(e["calls"] for e in entries),
-        "unreported_calls": sum(e["unreported_calls"] for e in entries),
-        "by_model": entries,
-    }
+    return _usage_total(
+        [
+            _usage_entry(provider, model, counts)
+            for (provider, model), counts in sorted(by_model.items())
+        ]
+    )
 
 
 def phase_usage_totals(
