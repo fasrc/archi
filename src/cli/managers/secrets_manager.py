@@ -145,6 +145,10 @@ class SecretsManager:
                 evaluator_provider,
             }:
                 model_secrets.add("HUIT_API_KEY")
+            # The OpenRouter provider reads its key through read_secret, so the
+            # benchmark container needs the secret file mounted the same way.
+            if sut_provider == "openrouter":
+                model_secrets.add("OPENROUTER_API_KEY")
 
         logger.debug(f"Required model secrets: {model_secrets or 'None'}")
         return model_secrets
