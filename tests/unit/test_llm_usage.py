@@ -630,11 +630,22 @@ def test_a_name_merged_three_times_is_recorded_once():
     assert _recorded_model(_merged_reply("openai/gpt-5-mini", 3)) == "openai/gpt-5-mini"
 
 
-def test_a_doubled_name_other_than_the_configured_one_is_recorded_once():
-    """A provider can answer with a dated id that differs from the configured one."""
+def test_a_clean_id_that_repeats_a_part_is_kept():
+    """Only the configured id tells a clean ``abab`` from a doubled ``ab``."""
+    msg = _ai(10, 2, response_metadata={"model_name": "abab"})
+
+    assert _recorded_model(msg, default="abab") == "abab"
+    assert _recorded_model(_merged_reply("abab", 2), default="abab") == "abab"
+
+
+def test_a_doubled_name_other_than_the_configured_one_is_left_alone():
+    """A provider can answer with a dated id. Without the configured id to compare,
+    a doubled name cannot be told from a clean one, so it is not changed."""
     reply = _merged_reply("gpt-4o-2024-08-06", 2)
 
-    assert _recorded_model(reply, default="gpt-4o") == "gpt-4o-2024-08-06"
+    assert _recorded_model(reply, default="gpt-4o") == (
+        "gpt-4o-2024-08-06gpt-4o-2024-08-06"
+    )
 
 
 @pytest.mark.parametrize(
