@@ -139,7 +139,11 @@ class SecretsManager:
             evaluator_provider = str(
                 ragas_settings.get("evaluator_provider", "")
             ).lower()
-            if "huit_bedrock" in (sut_provider, evaluator_provider):
+            # Both HUIT providers authenticate with the same key.
+            if {"huit_bedrock", "huit_bedrock_converse"} & {
+                sut_provider,
+                evaluator_provider,
+            }:
                 model_secrets.add("HUIT_API_KEY")
 
         logger.debug(f"Required model secrets: {model_secrets or 'None'}")

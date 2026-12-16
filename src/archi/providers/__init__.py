@@ -43,6 +43,7 @@ _DEFAULT_API_KEY_ENV_BY_PROVIDER: Dict[ProviderType, str] = {
     ProviderType.OPENROUTER: "OPENROUTER_API_KEY",
     ProviderType.CERN_LITELLM: "CERN_LITELLM_API_KEY",
     ProviderType.HUIT_BEDROCK: "HUIT_API_KEY",
+    ProviderType.HUIT_BEDROCK_CONVERSE: "HUIT_API_KEY",
 }
 
 
@@ -78,6 +79,9 @@ def _ensure_providers_registered() -> None:
     from src.archi.providers.anthropic_provider import AnthropicProvider
     from src.archi.providers.cern_litellm_provider import CERNLiteLLMProvider
     from src.archi.providers.gemini_provider import GeminiProvider
+    from src.archi.providers.huit_bedrock_converse_provider import (
+        HuitBedrockConverseProvider,
+    )
     from src.archi.providers.huit_bedrock_provider import HuitBedrockProvider
     from src.archi.providers.local_provider import LocalProvider
     from src.archi.providers.openai_provider import OpenAIProvider
@@ -90,6 +94,7 @@ def _ensure_providers_registered() -> None:
     register_provider(ProviderType.LOCAL, LocalProvider)
     register_provider(ProviderType.CERN_LITELLM, CERNLiteLLMProvider)
     register_provider(ProviderType.HUIT_BEDROCK, HuitBedrockProvider)
+    register_provider(ProviderType.HUIT_BEDROCK_CONVERSE, HuitBedrockConverseProvider)
 
 
 def get_provider(

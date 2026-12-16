@@ -116,6 +116,23 @@ class TestGetModelBasedSecrets:
 
         assert secrets == {"HUIT_API_KEY"}
 
+    def test_huit_bedrock_converse_provider_requires_huit_api_key(self, tmp_path):
+        """The Converse provider uses the same HUIT key under a different name.
+
+        Without this the benchmark container gets no ``HUIT_API_KEY`` secret and
+        every answering call fails before it is sent.
+        """
+        config_manager = _config_manager(
+            configs=[
+                {"services": {"benchmarking": {"provider": "huit_bedrock_converse"}}},
+            ]
+        )
+        manager = _manager(tmp_path, config_manager=config_manager)
+
+        secrets = manager._get_model_based_secrets()
+
+        assert secrets == {"HUIT_API_KEY"}
+
     def test_huit_bedrock_as_the_ragas_evaluator_requires_huit_api_key(self, tmp_path):
         """The evaluator arm of the provider check, not just the SUT arm.
 

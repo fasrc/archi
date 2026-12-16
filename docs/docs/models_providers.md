@@ -92,6 +92,50 @@ Required secret: `OPENROUTER_API_KEY`
 
 Optional secrets: `OPENROUTER_SITE_URL`, `OPENROUTER_APP_NAME`
 
+### Harvard HUIT Bedrock (Converse)
+
+`huit_bedrock_converse` runs the chat agent on any Bedrock model that Harvard HUIT's proxy
+serves: Claude, Nemotron, Mistral, Nova and others. It uses Bedrock's Converse API, which is
+one request format for every model, including the tool calls the agent makes to search.
+
+```yaml
+services:
+  chat_app:
+    default_provider: huit_bedrock_converse
+    default_model: us.anthropic.claude-haiku-5-5
+    providers:
+      huit_bedrock_converse:
+        enabled: true
+        # base_url: https://go.apis.huit.harvard.edu/ais-bedrock-llm/v2   (the default)
+        extra_kwargs:
+          max_tokens: 4096        # always sent; default 4096
+          # temperature: 0.3      # sent only when set, see below
+          # top_p: 0.9            # sent only when set
+          # request_timeout: 120  # seconds
+          # max_retries: 4        # extra attempts on HTTP 429, 5xx, timeouts, resets
+```
+
+Required secret: `HUIT_API_KEY`
+
+Things to know:
+
+- **Which HUIT provider.** `huit_bedrock_converse` is the agent route for any model.
+  `huit_bedrock` is the older Claude-only route that the RAGAS judge uses; it cannot run the
+  agent's search loop.
+- **Sampling is opt-in.** `temperature` and `top_p` are sent only when you set them. Claude
+  Haiku 5.5 and Sonnet 5.5 reject `temperature` with HTTP 400, so leave it unset for them.
+- **No streaming.** The answer appears in the chat page when it is complete.
+- **Reasoning is not shown.** Models that return their reasoning separately (Claude 5.5)
+  have it kept out of the answer and sent back unchanged on the next step, as Bedrock
+  expects. Reasoning a model writes into its answer as `<thinking>…</thinking>` (Nova) is
+  removed from the answer.
+- **Vendor-specific settings.** `extra_kwargs.additional_model_request_fields` is sent as
+  Converse's `additionalModelRequestFields`, for a switch only one vendor understands.
+- **Token counts.** Every reply carries Bedrock's input, output and cache token counts.
+- **Context window.** Six models have a built-in window (measured against the proxy in
+  December 2026). For any other model id, declare one under
+  `services.chat_app.context_editing.context_windows`.
+
 ### Local Models (Ollama)
 
 ```yaml

@@ -129,6 +129,10 @@ modified.
 - **WHEN** the reply holds a `reasoningContent` block and a text block
 - **THEN** the returned message's content equals the text block alone
 
+#### Scenario: Inline thinking text is removed from the answer
+- **WHEN** a reply's text holds a `<thinking>…</thinking>` span followed by the answer
+- **THEN** the returned message's content is the answer without the span, and the stored raw blocks still hold the original text
+
 #### Scenario: Reasoning is replayed verbatim
 - **WHEN** a reply holding a `reasoningContent` block and a `toolUse` block is returned, and the caller sends that message back followed by a tool message
 - **THEN** the assistant turn in the next request equals the reply's content blocks exactly, including the reasoning block
@@ -136,6 +140,14 @@ modified.
 #### Scenario: Replay survives an edit to an earlier tool result
 - **WHEN** an earlier tool message's content is replaced before a returned message is sent back unmodified
 - **THEN** the returned message's assistant turn still equals its stored content blocks exactly
+
+#### Scenario: Blank text in a stored reply is not sent back
+- **WHEN** a reply holds a reasoning block, an empty text block and a `toolUse` block, and that message is sent back unmodified
+- **THEN** its assistant turn holds the reasoning block and the `toolUse` block, and no text block
+
+#### Scenario: Reply without reasoning is rebuilt
+- **WHEN** a returned message whose stored blocks hold no reasoning block is sent back
+- **THEN** its assistant turn is rebuilt from the message's content and tool calls
 
 #### Scenario: Edited message falls back to a rebuild
 - **WHEN** a returned message's tool calls or content were changed before it is sent back
@@ -156,6 +168,10 @@ when a value was configured or passed, and SHALL always include `maxTokens`.
 #### Scenario: Configured temperature
 - **WHEN** the provider's `extra_kwargs` set `temperature: 0.3`
 - **THEN** `inferenceConfig.temperature` is `0.3`
+
+#### Scenario: Model-specific request fields
+- **WHEN** the provider's `extra_kwargs` set `additional_model_request_fields`
+- **THEN** the body carries them unchanged as `additionalModelRequestFields`, and the key is absent when none are set
 
 #### Scenario: Timeout alias
 - **WHEN** `get_chat_model` receives `timeout=300` and no `request_timeout`
@@ -201,6 +217,10 @@ contain the API key.
 - **WHEN** the proxy returns HTTP 429 on every attempt with `max_retries: 2`
 - **THEN** three requests are sent and an error naming status 429 is raised
 
+#### Scenario: Dropped connection then success
+- **WHEN** the first attempt raises a connection error or a timeout and the second returns HTTP 200
+- **THEN** two requests are sent and the reply is returned
+
 #### Scenario: Other client error is not retried
 - **WHEN** the proxy returns HTTP 400 with a message that is not a too-long message
 - **THEN** one request is sent and the error carries the status and at most 500 characters of the body
@@ -211,17 +231,13 @@ contain the API key.
 
 ### Requirement: Deployment and benchmark wiring recognise the provider
 The system SHALL require the `HUIT_API_KEY` secret when a benchmark config names
-`huit_bedrock_converse` as its answering provider, and SHALL record the provider, model and
-base URL in the benchmark's answering-model identity.
+`huit_bedrock_converse` as its answering provider, and SHALL list the trial's pilot models
+with a context window each.
 
 #### Scenario: Secret is required
 - **WHEN** a benchmark config sets `services.benchmarking.provider: huit_bedrock_converse`
 - **THEN** the required model secrets include `HUIT_API_KEY`
 
-#### Scenario: Identity carries the base URL
-- **WHEN** the benchmark resolves the answering-model identity for that provider
-- **THEN** the identity's `base_url` is the configured base URL, or the HUIT default when none is configured
-
 #### Scenario: Pilot models are listed as tool-capable
 - **WHEN** `list_models()` is called on the default provider
-- **THEN** each of the six pilot model ids is present with `supports_tools` true and `supports_streaming` false
+- **THEN** each of the six pilot model ids is present with `supports_tools` true, `supports_streaming` false and a positive context window

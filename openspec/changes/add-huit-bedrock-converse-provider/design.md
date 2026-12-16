@@ -91,7 +91,7 @@ truthful and makes a trial arm's route readable from its config.
 `huit_bedrock` and their recorded judge identity includes the provider; moving them to a
 different API is a judge change, which is its own decision and not needed here.
 
-The cost is four small wiring edits outside the new module (Decision 9).
+The cost is a few small wiring edits outside the new module (Decision 9).
 
 ### 2. Raw `requests`, no AWS SDK
 
@@ -141,8 +141,9 @@ conversation; a modified or missing block can fail the request.
   `AIMessage.additional_kwargs["converse_content"]`. Text blocks are joined into `content`;
   `toolUse` blocks become `tool_calls`; reasoning text goes nowhere else.
 - On the next request, an `AIMessage` with stored raw blocks is sent as those exact blocks
-  **if** the `toolUse` ids in them equal the ids in the message's `tool_calls` and the stored
-  text equals `content`. If anything edited the message in between (context editing replaces
+  **if** they hold a reasoning block (a reply without one is simply rebuilt), the `toolUse`
+  ids in them equal the ids in the message's `tool_calls` and the stored text equals
+  `content`. A blank text block the model returned is left out of the replay. If anything edited the message in between (context editing replaces
   old tool results, not assistant turns, but the check is cheap), the provider falls back to
   rebuilding from `content` and `tool_calls`, without the reasoning blocks.
 - Stored blocks from another model are not replayed: the stash records the model id, and a
@@ -155,7 +156,15 @@ such an edit, and also accepts the turn with reasoning removed, on both Claude m
 replay is the default and the rebuild is a working fallback. Anthropic documents that this
 check may be enforced per account, so a rejection here is a run-time signal to act on, not
 something to design around today: the provider's error for it carries Bedrock's message
-unchanged, and the smoke script (Decision 10) exercises exactly this sequence.
+unchanged. The direct probe is the evidence for the edited-history case. The smoke script
+(Decision 10) shows replay across real agent rounds, but its short run does not reach the
+context bound, so it does not repeat the edit.
+
+Two smaller pieces follow from the trial plan. Nova writes reasoning into its answer text
+as `<thinking>…</thinking>`; that span is removed from `content` for the same reason
+(the raw blocks keep it). And `additional_model_request_fields` in `extra_kwargs` is passed
+through as Converse's `additionalModelRequestFields`, which is where a vendor-specific
+switch such as "reasoning off" goes for a model that has one. Claude 5.5 has none.
 
 *Alternative considered:* put reasoning into `content` as typed parts. Rejected: every
 consumer of `content` in archi (the chat page, the benchmark answer, the judge bundle)
@@ -210,8 +219,9 @@ A reply with no usage object leaves `usage_metadata` unset rather than writing z
   graceful-degrade path runs with no agent edit. The exact wording per model is pinned from a
   live probe in the tasks, not from memory; the matcher is a short list of lowercase
   substrings in one constant.
-- **Throttling and transient failures:** HTTP 429, 500, 502, 503, 504 are retried with
-  exponential backoff, at most `max_retries` (default 4) extra attempts. A golden-set run
+- **Throttling and transient failures:** HTTP 429, 500, 502, 503, 504, a dropped
+  connection and a timeout are retried with exponential backoff, at most `max_retries`
+  (default 4) extra attempts. A golden-set run
   makes several hundred calls; one throttle must not cost a question.
 - **Everything else:** `RuntimeError` with the status and the first 500 characters of the
   body, the same shape `huit_bedrock` raises. The key is never interpolated.
@@ -224,18 +234,24 @@ A reply with no usage object leaves `usage_metadata` unset rather than writing z
 | Place | Edit | Why |
 |---|---|---|
 | `providers/base.py` | add the enum member | name resolves |
-| `providers/__init__.py` | register the class; `HUIT_API_KEY` in the key-default map; `"huit_bedrock_converse"` and `"converse"` in the name map | key loads from env for a custom config |
+| `providers/__init__.py` | register the class; `HUIT_API_KEY` in the key-default map | key loads from env for a custom config |
 | `cli/managers/secrets_manager.py:142` | match either HUIT provider name | otherwise the benchmark container gets no `HUIT_API_KEY` secret |
-| `bin/service_benchmark.py:265` | add the name to the `huit_bedrock` case | the artifact records the base URL in the answering model's identity |
 
-The two `match`/`in` edits are one token each; their tests live with the existing tests for
-those modules. No template change: `services.chat_app.providers.<name>` already passes any
+Corrected during implementation: an earlier draft also edited the `match` at
+`bin/service_benchmark.py:265`. That function is `ragas_judge_effective_identity`; it
+records the **judge's** identity from `evaluator_provider`, not the answering model's, and
+using Converse as a judge is a non-goal. The answering provider and model are already
+recorded in the artifact's `running_configuration`. `get_provider_by_name` also resolves
+the new name without a name-map entry, because it falls back to the enum value.
+
+The secrets edit is one expression; its test lives with the existing secrets-scan tests. No template change: `services.chat_app.providers.<name>` already passes any
 provider block through to `_build_provider_config`, which is how `extra_kwargs`
 (`temperature`, `max_tokens`, `request_timeout`, `max_retries`) reach the provider.
 
 Model list: `DEFAULT_HUIT_BEDROCK_CONVERSE_MODELS` names the six pilot ids with
-`supports_tools=True`, `supports_streaming=False`. Context windows are filled from each
-model's AWS model card at implementation time. A config's `models` list overrides the
+`supports_tools=True`, `supports_streaming=False`. Context windows are the ones the proxy
+itself reported or accepted in the 2026-12-15 overflow probe (stronger evidence than a
+model card); Sonnet 5.5 was not probed and takes Anthropic's published window. A config's `models` list overrides the
 defaults, and `context_editing.context_windows` remains the operator's way to declare a
 window for any id.
 
@@ -244,12 +260,14 @@ window for any id.
 `scripts/benchmarking/converse_agent_smoke.py --model <id> [--model ...]` builds the real
 `fasrc-docs` agent with `default_provider="huit_bedrock_converse"`, asks one fixed question
 against whatever retrieval stack is configured, and prints per model: rounds, tool calls,
-stop reason, reply block kinds, token counts, and pass/fail. The forced first search alone
+stop reasons, reply block kinds, token counts, and pass/fail. The forced first search alone
 proves little, because the model can answer on its first call and no model-written turn is
-ever sent back. So the script's prompt tells the model to search once more itself, and a pass
-needs: at least one tool call issued by the model, a further model call after that tool's
-result, a non-empty final answer, and no HTTP 400. For the two Claude ids it also needs a
-`reasoningContent` block to have been replayed in a later request. It is not a unit test and is not run by the gate. It exists because
+ever sent back (asking the model in the question to search again did not reliably change
+that). So each model runs twice. The `forced` pass keeps the forced search on and needs a
+non-empty answer with no failed request: it proves archi's own forced turn is accepted. The
+`own-search` pass turns the forced search off and also needs a tool call issued by the
+model, a further model call after that tool's result, and, for a model that returned
+reasoning, a `reasoningContent` block present in a later request. It is not a unit test and is not run by the gate. It exists because
 the 2026-12-11 tool test replayed the model's own raw reply, while the provider rebuilds
 history from LangChain messages; only the real loop exercises that.
 
@@ -267,8 +285,8 @@ history from LangChain messages; only the real loop exercises that.
   benchmark config keeps prompts under the window in normal operation.
 - **Retries hide sustained throttling and stretch a run** → retries are capped and each one
   logs a warning with the attempt number; the cap is configurable.
-- **`temperature` silently differs across arms** → the provider logs, once per model, which
-  sampling parameters it is sending; the trial plan records the difference.
+- **`temperature` silently differs across arms** → sampling is whatever the arm's config
+  sets and nothing else, so the config is the record; the trial plan states the difference.
 - **No streaming makes the chat page feel slower on these models** → accepted for the trial;
   `/converse-stream` is a follow-up if one of these models is adopted for dev chat.
 - **Two HUIT providers confuse operators** → the docs state the rule in one line: `huit_bedrock`
