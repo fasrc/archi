@@ -336,6 +336,26 @@ def test_a_status_from_the_artifact_cannot_inject_markup():
     assert "&lt;b&gt;x&lt;/b&gt;" in html
 
 
+def test_an_unscored_row_is_not_shown_as_a_retrieval_miss():
+    """A step-limit row is never source-scored, so no `matched` flag exists. It
+    retrieved the expected page here; "INCORRECT" would be a claim nobody
+    measured (adversarial review)."""
+    row = _step_limit_row()
+    for source in row["reference_sources_metadata"]:
+        source.pop("matched", None)
+    questions = {"q1": row}
+
+    md = format_markdown_output(_CONFIG, "bench", "2026-12-16", questions, _TOTALS)
+    html = format_html_output(_CONFIG, "bench", "2026-12-16", questions, _TOTALS)
+
+    assert "**Run Status:** ` step_limit ` (not scored)" in md
+    assert "**Status:** ➖ NOT SCORED" in md
+    assert "INCORRECT" not in md
+    assert "Run Status:</strong> step_limit (not scored)" in html
+    assert "NOT SCORED" in html
+    assert "INCORRECT" not in html
+
+
 def test_an_all_ok_run_adds_no_status_line():
     """A clean run, and an artifact older than the status field, render as before."""
     legacy = _ok_row()
@@ -347,6 +367,8 @@ def test_an_all_ok_run_adds_no_status_line():
 
     assert "Question Status" not in md
     assert "Question Status" not in html
+    assert "Run Status" not in md
+    assert "Run Status" not in html
 
 
 def test_markdown_still_renders_the_retrieval_section_when_the_metrics_are_there():

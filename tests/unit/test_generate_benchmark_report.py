@@ -72,10 +72,13 @@ def test_report_renders_with_degraded_row_missing_matched():
     # Both question cards rendered — the degraded row did not crash the report.
     assert "Question 1: question_1" in html
     assert "Question 2: question_2" in html
-    # The degraded row's expected source is shown; with no `matched` it counts as
-    # a miss (INCORRECT), never as source-correct.
+    # The degraded row's expected source is shown. It was never source-scored, so
+    # it reads NOT SCORED: never source-correct, and never a measured miss
+    # either (#840; before, an absent `matched` printed INCORRECT).
     assert "https://docs.example/gpu" in html
-    assert "INCORRECT" in html
+    degraded_card = html.split("Question 2: question_2", 1)[1]
+    assert "NOT SCORED" in degraded_card
+    assert "CORRECT" not in degraded_card
 
 
 def test_report_renders_per_question_answer_correctness_score():

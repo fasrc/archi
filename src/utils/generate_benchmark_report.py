@@ -549,6 +549,7 @@ def format_html_output(
             /* Unscored: deliberately not on the red-amber-green scale — it is
                the absence of a grade, not a bad one. */
             .score-na { color: #6c757d; font-size: 0.6em; }
+            .score-na-line { color: #6c757d; }
         </style>
     </head>
     <body>
@@ -685,6 +686,12 @@ def format_html_output(
         html_parts.append(f'<div class="section">')
         html_parts.append(f'<div class="section-title">❓ Question</div>')
         html_parts.append(f'<p>{q_data["question"]}</p>')
+        unscored = unscored_status(q_data)
+        if unscored:
+            html_parts.append(
+                f"<p><strong>Run Status:</strong> {html.escape(unscored)}"
+                " (not scored)</p>"
+            )
         html_parts.append(f"</div>")
 
         # reference sources
@@ -725,7 +732,11 @@ def format_html_output(
             retrieval_status = "partial"
 
         if expected_sources:
-            if retrieval_status == "full":
+            if unscored:
+                status_class = "score-na-line"
+                status_icon = "➖"
+                status_text = "NOT SCORED"
+            elif retrieval_status == "full":
                 status_class = "score-high"
                 status_icon = "✅"
                 status_text = "FULLY CORRECT"
@@ -1317,6 +1328,17 @@ def status_tally(questions):
     return [(counts[s], s) for s in sorted(counts, key=lambda s: (s != "ok", s))]
 
 
+def unscored_status(q_data):
+    """The row's status when it is not ``ok``, else ``None``.
+
+    Such a row (``failed``, ``degraded``, ``step_limit``) is never source-scored or
+    judged, so it carries no ``matched`` flag. Its retrieval is "not scored": an
+    absent flag read as a miss would print a result nobody measured.
+    """
+    status = q_data.get("status", "ok") if isinstance(q_data, dict) else "ok"
+    return None if status == "ok" else str(status)
+
+
 def format_markdown_output(
     config_data, config_name, timestamp, questions, total_results, provenance=None
 ):
@@ -1393,6 +1415,9 @@ def format_markdown_output(
         parts += ["", "---", "", f"## Question {i}: {md_escape(qid)}"]
 
         parts += ["", "### ❓ Question", "", md_escape(q_data["question"])]
+        unscored = unscored_status(q_data)
+        if unscored:
+            parts += ["", f"**Run Status:** {code_span(unscored)} (not scored)"]
 
         reference_sources_metadata = q_data.get("reference_sources_metadata", [])
         reference_sources_match_fields = q_data.get(
@@ -1427,7 +1452,9 @@ def format_markdown_output(
             retrieval_status = "partial"
 
         if expected_sources:
-            if retrieval_status == "full":
+            if unscored:
+                status_line = "➖ NOT SCORED"
+            elif retrieval_status == "full":
                 status_line = "✅ FULLY CORRECT"
             elif retrieval_status == "partial":
                 status_line = (

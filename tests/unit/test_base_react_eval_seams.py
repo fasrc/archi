@@ -19,9 +19,6 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 
 from src.archi.pipelines.agents import base_react
 from src.archi.pipelines.agents.base_react import BaseReActAgent
-from src.archi.pipelines.agents.utils.transcript_recorder import (
-    GraphTranscriptRecorder,
-)
 
 
 class _RecordingModel(BaseChatModel):
@@ -90,9 +87,7 @@ def test_invoke_forwards_supplied_callbacks_to_the_compiled_agent():
     assert handler in (config.get("callbacks") or [])
 
 
-def test_invoke_without_callbacks_adds_only_its_transcript_recorder():
-    """No caller handler is invented. The one handler present is the agent's own
-    passive recorder, which keeps the transcript for a step-limit wrap-up (#840)."""
+def test_invoke_without_callbacks_leaves_the_invoke_config_alone():
     agent = _agent()
     graph = _RecordingGraph()
     agent.agent = graph
@@ -101,8 +96,7 @@ def test_invoke_without_callbacks_adds_only_its_transcript_recorder():
 
     [config] = graph.configs
     assert config is not None
-    [handler] = config["callbacks"]
-    assert isinstance(handler, GraphTranscriptRecorder)
+    assert "callbacks" not in config
 
 
 def test_loaded_mcp_tools_is_empty_before_any_mcp_tool_loads():
