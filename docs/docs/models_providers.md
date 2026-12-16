@@ -92,6 +92,37 @@ Required secret: `OPENROUTER_API_KEY`
 
 Optional secrets: `OPENROUTER_SITE_URL`, `OPENROUTER_APP_NAME`
 
+#### Upstream errors inside a 200 response
+
+OpenRouter streams, so it sends `200 OK` as soon as the upstream host accepts the
+request. If that host then fails, for example because it is rate-limited, the error
+arrives inside the stream (`{"code": 429, "message": "... is temporarily
+rate-limited upstream ..."}`). `max_retries` does not retry it, because it retries
+only HTTP error statuses. To retry these errors, set `upstream_retries`:
+
+```yaml
+services:
+  chat_app:
+    providers:
+      openrouter:
+        extra_kwargs:
+          max_retries: 4        # HTTP error statuses (the openai SDK)
+          upstream_retries: 3   # 429 or 5xx inside a 200 response (#843)
+```
+
+The retry happens only for code 429 or 5xx and only before the first chunk; an error
+after part of the answer has streamed is raised. The wait between attempts grows from
+1–2 s to at most 30 s, with jitter. When `upstream_retries` is not set (or is `0`),
+the provider returns a plain `ChatOpenAI`, as before.
+
+!!! note "A pinned host has only its own rate limit"
+    OpenRouter's `provider` request field with one host in `order` and
+    `allow_fallbacks: false` sends every request to that host. When that host is
+    rate-limited, no other host can take the request, so a run depends on that one
+    host's limit. In the 2026-12-16 pilot, `pilot-gpt5mini` (pinned to Azure) lost 11
+    of 35 questions this way, and the rerun that allowed both `azure` and `openai`
+    lost none. Allow a second host, or set `upstream_retries`, or both.
+
 ### Harvard HUIT Bedrock (Converse)
 
 `huit_bedrock_converse` runs the chat agent on any Bedrock model that Harvard HUIT's proxy
