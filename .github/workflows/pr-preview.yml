@@ -145,7 +145,7 @@ jobs:
 
   # ── Smoke deployment + integration tests ────────────────────────────
   preview:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04 # not -latest: Playwright 1.58 (package-lock.json) cannot install chromium on ubuntu-26.04
     needs: build-base-images
     permissions:
       contents: read
