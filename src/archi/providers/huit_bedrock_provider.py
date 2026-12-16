@@ -19,7 +19,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Type, Union
 
 import requests
 from langchain_core.callbacks.manager import CallbackManagerForLLMRun
-from langchain_core.language_models import LanguageModelInput
+from langchain_core.language_models import LangSmithParams, LanguageModelInput
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import (
     AIMessage,
@@ -190,6 +190,16 @@ class HuitBedrockChat(BaseChatModel):
             "max_tokens": self.max_tokens,
             "temperature": self.temperature,
         }
+
+    def _get_ls_params(
+        self, stop: Optional[List[str]] = None, **kwargs: Any
+    ) -> LangSmithParams:
+        # Tracing only: the request body does not read it. LangChain names the model
+        # only from a `model` or `model_name` field (#846).
+        params = super()._get_ls_params(stop=stop, **kwargs)
+        if self.model_id:
+            params["ls_model_name"] = self.model_id
+        return params
 
     def bind_tools(
         self,
