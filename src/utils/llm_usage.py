@@ -14,6 +14,37 @@ def _valid_count(v: Any) -> bool:
     return isinstance(v, int) and not isinstance(v, bool) and v >= 0
 
 
+def single_model_name(name: Any, configured: Optional[str]) -> Any:
+    """Undo the repetition a stream merge writes into a model name (#847).
+
+    langchain_openai writes ``model_name`` on each stream chunk that has a
+    ``finish_reason``, and LangChain merges chunks by joining their string values.
+    OpenRouter sends more than one such chunk, so ``X`` comes back as ``XX``.
+
+    A name that is the *configured* id written two or more times becomes that id.
+    Any other value is returned as is: without the configured id, a doubled ``ab``
+    cannot be told from a clean ``abab``.
+    """
+    if not (isinstance(name, str) and configured and name != configured):
+        return name
+    copies, rest = divmod(len(name), len(configured))
+    return configured if rest == 0 and name == configured * copies else name
+
+
+def llm_model_name(llm: Any) -> Optional[str]:
+    """The model id a chat model was built with, or ``None``.
+
+    Reads ``model_name`` and ``model`` (LangChain's OpenAI-style models) and
+    ``model_id`` (the HUIT models), through one ``bound`` wrapper.
+    """
+    llm = getattr(llm, "bound", llm)
+    for attr in ("model_name", "model", "model_id"):
+        value = getattr(llm, attr, None)
+        if isinstance(value, str) and value:
+            return value
+    return None
+
+
 def message_usage(message: Any) -> Optional[Tuple[int, int]]:
     """Return (input_tokens, output_tokens) from a message, or None if unreported."""
     if isinstance(message, AIMessage):
@@ -71,8 +102,11 @@ class UsageRecorder(BaseCallbackHandler):
 
     def _message_model(self, msg: Any) -> str:
         resp_meta = getattr(msg, "response_metadata", {}) or {}
-        return (
-            resp_meta.get("model_name") or resp_meta.get("model") or self._default_model
+        return single_model_name(
+            resp_meta.get("model_name")
+            or resp_meta.get("model")
+            or self._default_model,
+            self._default_model,
         )
 
     def _bump(

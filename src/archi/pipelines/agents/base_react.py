@@ -51,6 +51,7 @@ from src.archi.pipelines.agents.utils.tool_call_cap import (
 from src.archi.providers import get_model
 from src.archi.providers.base import ProviderType
 from src.archi.utils.output_dataclass import PipelineOutput
+from src.utils.llm_usage import llm_model_name, single_model_name
 from src.utils.local_mode import apply_local_mode
 from src.utils.logging import get_logger
 
@@ -272,7 +273,10 @@ class BaseReActAgent:
         """Extract model name from response_metadata when available."""
         if not response_metadata:
             return None
-        return response_metadata.get("model") or response_metadata.get("model_name")
+        return single_model_name(
+            response_metadata.get("model") or response_metadata.get("model_name"),
+            llm_model_name(getattr(self, "agent_llm", None)),
+        )
 
     def _parse_thinking_content(self, text: str) -> Tuple[str, str]:
         """

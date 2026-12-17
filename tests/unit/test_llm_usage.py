@@ -19,7 +19,7 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional
 
 import pytest
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, AIMessageChunk
 from langchain_core.outputs import ChatGeneration, Generation, LLMResult
 
 from src.utils.llm_usage import UsageRecorder, phase_usage_totals, sum_usage
@@ -585,3 +585,79 @@ def test_phase_usage_totals_none_for_no_usage_rows():
     assert totals["prepare"] is None
     assert totals["run"] is None
     assert totals["score"] is None
+
+
+# --- (l) a stream merge writes the model name twice (#847) -------------------
+
+
+def _merged_reply(name: str, copies: int) -> AIMessageChunk:
+    """The reply LangChain builds from a stream with *copies* finishing chunks.
+
+    langchain_openai writes ``model_name`` on each chunk with a ``finish_reason``,
+    and the chunk merge joins string values.
+    """
+    reply = AIMessageChunk(
+        content="hi",
+        usage_metadata={"input_tokens": 10, "output_tokens": 2, "total_tokens": 12},
+    )
+    for _ in range(copies):
+        reply = reply + AIMessageChunk(
+            content="", response_metadata={"finish_reason": "stop", "model_name": name}
+        )
+    return reply
+
+
+def _recorded_model(msg: AIMessage, default: str = "openai/gpt-5-mini") -> str:
+    rec = UsageRecorder(provider="openrouter", model=default)
+    rec.on_llm_end(_make_result([msg]))
+    snap = rec.snapshot()
+    assert snap is not None
+    (entry,) = snap["by_model"]
+    return entry["model"]
+
+
+def test_merged_stream_chunks_record_the_model_once():
+    reply = _merged_reply("openai/gpt-5-mini", 2)
+    # The cause, as the pilot saw it.
+    assert reply.response_metadata["model_name"] == (
+        "openai/gpt-5-miniopenai/gpt-5-mini"
+    )
+
+    assert _recorded_model(reply) == "openai/gpt-5-mini"
+
+
+def test_a_name_merged_three_times_is_recorded_once():
+    assert _recorded_model(_merged_reply("openai/gpt-5-mini", 3)) == "openai/gpt-5-mini"
+
+
+def test_a_clean_id_that_repeats_a_part_is_kept():
+    """Only the configured id tells a clean ``abab`` from a doubled ``ab``."""
+    msg = _ai(10, 2, response_metadata={"model_name": "abab"})
+
+    assert _recorded_model(msg, default="abab") == "abab"
+    assert _recorded_model(_merged_reply("abab", 2), default="abab") == "abab"
+
+
+def test_a_doubled_name_other_than_the_configured_one_is_left_alone():
+    """A provider can answer with a dated id. Without the configured id to compare,
+    a doubled name cannot be told from a clean one, so it is not changed."""
+    reply = _merged_reply("gpt-4o-2024-08-06", 2)
+
+    assert _recorded_model(reply, default="gpt-4o") == (
+        "gpt-4o-2024-08-06gpt-4o-2024-08-06"
+    )
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "openai/gpt-5-mini",
+        "qwen/qwen-2.5-72b-instruct",
+        "meta-llama/llama-4-scoutmeta-llama/llama-4",
+        "openai/gpt-5-miniopenai/gpt-5-mini-",
+    ],
+)
+def test_a_name_that_is_not_an_exact_repetition_is_left_alone(name):
+    msg = _ai(10, 2, response_metadata={"model_name": name})
+
+    assert _recorded_model(msg) == name
