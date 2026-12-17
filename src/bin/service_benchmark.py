@@ -663,6 +663,7 @@ class ResultHandler:
         category_map_before: Optional[str] = None,
         agent_md_sha256: Optional[str] = None,
         ingest_wall_seconds: Optional[float] = None,
+        ingest_wall_source: Optional[str] = None,
         modes_executed: Optional[Set[str]] = None,
         retrieval_identity: Optional[Dict[str, Any]] = None,
         judge_usage: Optional[Dict[str, Any]] = None,
@@ -808,7 +809,14 @@ class ResultHandler:
             # an existing corpus); a float = seconds. Never 0.0 for "not
             # measured". Recorded per arm and nowhere else -- a sweep runs
             # several arms, so a run-level copy would label them all with one.
+            # `ingest_wall_source` names which #559 reading the duration came
+            # from: `None` (artifact predates the field, or no ingest was
+            # observed and none was missed either), `"harness_observed"` (the
+            # wait's own observed span), `"status_timestamps"` (the exact
+            # duration from the status payload's timestamps), or `"missed"`
+            # (an ingest ran but the wait did not watch it start).
             "ingest_wall_seconds": ingest_wall_seconds,
+            "ingest_wall_source": ingest_wall_source,
             # Per arm, not per file. One invocation runs every config in the
             # sweep directory (the `while self.all_config_files` loop), so a
             # single version on the metadata block would label every arm with
@@ -2622,6 +2630,7 @@ class Benchmarker:
                 # `corpus_unchanged_at_endpoints`: a re-ingest landing wholly
                 # between two arms leaves that boolean True on both sides.
                 ingest_wall_seconds=ingest_wall_seconds,
+                ingest_wall_source=getattr(self, "ingest_wall_source", None),
                 retrieval_identity=arm_identity,
                 judge_usage=getattr(self, "_judge_usage", None),
                 ragas_scored=getattr(self, "_ragas_scored", None),
