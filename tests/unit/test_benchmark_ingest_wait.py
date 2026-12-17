@@ -951,3 +951,72 @@ def test_completed_before_harness_start_is_not_missed(monkeypatch):
 
     assert elapsed is None
     assert bench.ingest_wall_source is None
+
+
+def test_a_run_id_change_after_observed_progress_falls_back_to_harness_observed(
+    monkeypatch,
+):
+    """D2: the timestamps must belong to the run whose progress the wait saw.
+
+    A failed upload collection publishes `error` while the initial ingestion
+    runs; the ingestion's next step then starts a new run identity
+    (`set_ingestion_status`, src/utils/ingestion_status.py). If no poll lands on
+    the `error`, the `completed` payload carries the second identity, whose
+    `started_at` is mid-ingest: its span is NOT the observed ingest.
+    """
+    _budget_env(monkeypatch, stall="3600", max_wait="0", poll="5")
+    clock = FakeClock()
+    fetch = _scripted(
+        [
+            {**_running(), "run_id": "run-a", "started_at": _iso(T0)},
+            {
+                **_running("Chunking"),
+                "run_id": "run-b",
+                "started_at": _iso(T0 + timedelta(seconds=280)),
+            },
+            {
+                "state": "completed",
+                "step": "done",
+                "run_id": "run-b",
+                "started_at": _iso(T0 + timedelta(seconds=280)),
+                "finished_at": _iso(T0 + timedelta(seconds=300)),
+            },
+        ]
+    )
+
+    bench = _bench()
+    elapsed = bench.wait_for_ingestion_completion(
+        fetch=fetch, clock=clock, sleep=clock.sleep
+    )
+
+    assert elapsed == 10.0, "the observed span, not run-b's 20 s partial span"
+    assert bench.ingest_wall_source == "harness_observed"
+
+
+def test_the_same_run_id_from_observed_progress_to_completed_keeps_the_timestamps(
+    monkeypatch,
+):
+    """D2, positive twin: one run identity throughout -- the timestamps stand."""
+    _budget_env(monkeypatch, stall="3600", max_wait="0", poll="5")
+    clock = FakeClock()
+    fetch = _scripted(
+        [
+            {**_running(), "run_id": "run-a", "started_at": _iso(T0)},
+            {**_running("Chunking"), "run_id": "run-a", "started_at": _iso(T0)},
+            {
+                "state": "completed",
+                "step": "done",
+                "run_id": "run-a",
+                "started_at": _iso(T0),
+                "finished_at": _iso(T0 + timedelta(seconds=300)),
+            },
+        ]
+    )
+
+    bench = _bench()
+    elapsed = bench.wait_for_ingestion_completion(
+        fetch=fetch, clock=clock, sleep=clock.sleep
+    )
+
+    assert elapsed == 300.0
+    assert bench.ingest_wall_source == "status_timestamps"

@@ -803,18 +803,19 @@ class ResultHandler:
             "category_map_unchanged_at_endpoints": category_map_unchanged,
             # The prompt this arm ran, as load_agent_spec parsed it.
             "agent_md_sha256": agent_md_sha256,
-            # What the corpus above COST to build, in harness-observed seconds.
-            # Three readings, kept distinct on purpose: key absent = artifact
-            # predates the field; null = no ingest was observed (the run reused
-            # an existing corpus); a float = seconds. Never 0.0 for "not
-            # measured". Recorded per arm and nowhere else -- a sweep runs
-            # several arms, so a run-level copy would label them all with one.
+            # What the corpus above COST to build, in seconds. Three readings,
+            # kept distinct on purpose: key absent = artifact predates the
+            # field; null = not measured (`ingest_wall_source` says why); a
+            # float = seconds. Never 0.0 for "not measured". Recorded per arm
+            # and nowhere else -- a sweep runs several arms, so a run-level
+            # copy would label them all with one.
             # `ingest_wall_source` names which #559 reading the duration came
-            # from: `None` (artifact predates the field, or no ingest was
-            # observed and none was missed either), `"harness_observed"` (the
-            # wait's own observed span), `"status_timestamps"` (the exact
-            # duration from the status payload's timestamps), or `"missed"`
-            # (an ingest ran but the wait did not watch it start).
+            # from: `None` (no ingest was observed and the wait found no sign
+            # that one ran -- normally a reused corpus), `"harness_observed"`
+            # (the wait's own observed span), `"status_timestamps"` (the span
+            # of the status payload's visible run), or `"missed"` (an ingest
+            # ran but the wait did not watch it; seconds is the timestamp span
+            # or null). Key absent = artifact predates the field.
             "ingest_wall_seconds": ingest_wall_seconds,
             "ingest_wall_source": ingest_wall_source,
             # Per arm, not per file. One invocation runs every config in the
@@ -2869,8 +2870,10 @@ class Benchmarker:
 
         When the `completed` payload carries usable `started_at`/`finished_at`
         timestamps (both parse to aware datetimes, `finished_at >= started_at`,
-        and no refresh or upload step was seen on any answered poll), those
-        timestamps give the exact duration instead. `self.ingest_wall_source`
+        no refresh or upload step was seen on any answered poll, and its
+        `run_id` is the one of the first progressing poll when both are
+        known), those timestamps give the duration of the visible run instead.
+        A refresh or upload that no poll sampled stays inside that span. `self.ingest_wall_source`
         records which measurement was used: `"status_timestamps"` (the
         timestamps), `"harness_observed"` (the polled span), `"missed"` (an
         ingest ran but this wait never saw it progressing -- detected by a
@@ -2959,6 +2962,10 @@ class Benchmarker:
         # span -- D2's third rule taints the timestamps even if the refresh
         # was seen before the ingest's own first progressing poll.
         saw_refresh_or_upload_step = False
+        # The run identity at the first progressing poll. A failed upload can
+        # publish `error` mid-ingest, and the ingest's next step then starts a
+        # new identity; the `completed` timestamps then cover only the tail.
+        observed_run_id: Any = None
 
         logger.info(
             "Waiting for data-manager ingestion to complete before benchmarking..."
@@ -3024,6 +3031,7 @@ class Benchmarker:
                     if not _is_refresh_step(step):
                         if ingest_started_at is None:
                             ingest_started_at = last_ok_at
+                            observed_run_id = payload.get("run_id")
                     elif ingest_started_at is not None and ingest_ended_at is None:
                         ingest_ended_at = last_ok_at
 
@@ -3042,13 +3050,18 @@ class Benchmarker:
                         and finished_dt >= started_dt
                     ):
                         timestamp_duration = (finished_dt - started_dt).total_seconds()
+                    completed_run_id = payload.get("run_id")
                     timestamps_usable = (
                         timestamp_duration is not None
                         and not saw_refresh_or_upload_step
+                        and (
+                            observed_run_id is None
+                            or completed_run_id is None
+                            or completed_run_id == observed_run_id
+                        )
                     )
 
                     if ingest_started_at is None:
-                        completed_run_id = payload.get("run_id")
                         missed = (
                             completed_run_id is not None
                             and completed_run_id != first_poll_run_id

@@ -34,9 +34,12 @@ At the `completed` poll, the timestamps are **usable** only when all of these ar
 
 - `started_at` and `finished_at` of that payload parse with `datetime.fromisoformat` to aware datetimes;
 - `finished_at >= started_at`;
-- the wait saw no refresh or upload step (`_is_refresh_step(step)`) on any answered poll.
+- the wait saw no refresh or upload step (`_is_refresh_step(step)`) on any answered poll;
+- the `completed` payload's `run_id` equals the `run_id` of the first progressing poll, when both are present.
 
 The third rule keeps the existing contract of `ingest_wall_seconds`: refresh and upload time is not ingest cost (`:1613-1622`, and the three refresh tests in `tests/unit/test_benchmark_ingest_wait.py`). Under D1, a refresh or upload in the same visible run is inside the timestamp span, so the timestamps then measure more than the corpus build. In that case the harness-observed span, which already excludes the refresh, is used.
+
+The fourth rule was added in review (PR #858). A tracked upload's collection that fails publishes `error` while the initial ingestion runs, and the ingestion's next step then starts a new run identity (`set_ingestion_status` in `src/utils/ingestion_status.py`). If no poll lands on the `error`, the `completed` payload carries the second identity, whose `started_at` is mid-ingest. Its span is then shorter than the ingest that the wait observed, so the harness-observed span is used.
 
 A parse failure never raises (catch `TypeError` and `ValueError`): the wait must not fail a benchmark on a malformed optional field.
 
@@ -66,6 +69,6 @@ The return type stays `Optional[float]`, so the existing tests and the `run()` c
 ## Risks / Trade-offs
 
 - [Clock skew between the data-manager container and the benchmark host] → The duration uses two timestamps from the same container, so skew does not affect it. Skew affects only the D3 `finished_at > harness start` test; the `run_id` test does not depend on clocks.
-- [A refresh or upload that the wait never sampled] → A refresh shorter than one poll interval (`BENCH_INGEST_POLL_INTERVAL`, default 5 s) can run inside the visible run between two polls. Then D2 uses the timestamps, and the duration includes that refresh. The error is at most about one poll interval for each unsampled refresh.
+- [A refresh or upload that the wait never sampled] → A refresh shorter than one poll interval (`BENCH_INGEST_POLL_INTERVAL`, default 5 s) can run inside the visible run between two polls. Then D2 uses the timestamps, and the duration includes that refresh. The error is at most about one poll interval for each refresh that ran while the wait polled. A refresh or upload that ran in the same visible run before the wait's first poll (the ingest queued behind it) is not bounded that way: its whole duration is inside the span. The published guides say so (review of PR #858).
 - [A refresh-only visible run before the first ingest] → If a scheduled refresh starts and finishes between two polls before the initial ingest, D3 sees a `run_id` change and records `"missed"`. In the benchmark flow the initial ingest is the first run the data manager starts, so this needs an unusual schedule. The reader sees `"missed"`, not a measured ingest.
 - [An older data manager without the keys] → All new reads use `payload.get(...)`; the result is today's behavior with source `"harness_observed"` or `None`.

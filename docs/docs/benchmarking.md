@@ -268,24 +268,30 @@ from:
 
 - `"status_timestamps"` — the wait saw the ingest progressing, and the data
   manager's `started_at`/`finished_at` timestamps were usable; the duration is
-  the exact span between them.
+  the span between them, which is the span of the whole visible run (see
+  below).
 - `"harness_observed"` — the wait saw the ingest progressing, but the
   timestamps were not usable (missing, unparsable, without a UTC offset, out
-  of order, or tainted by a refresh or upload step, see below); the duration is
-  the harness's own observed span.
+  of order, tainted by a refresh or upload step, see below, or from a
+  different `run_id` than the progress the wait saw); the duration is the
+  harness's own observed span.
 - `"missed"` — the wait never saw the ingest progressing, but an ingest ran:
   the `completed` poll had a `run_id` different from the first poll's, or the
   first poll was already `completed` with a `finished_at` later than the start
   of the wait. The duration is the timestamp span when the timestamps are
   usable, else `null`.
 - `null` — the wait never saw the ingest progressing and found no sign one
-  ran; `ingest_wall_seconds` is `null` too.
+  ran; `ingest_wall_seconds` is `null` too. An ingest also gives `null` when
+  the first poll showed it before its work started (step `initializing`) and
+  the next poll showed it `completed` under the same `run_id`.
 
 The wait uses the timestamps only when it saw no scheduled-refresh or upload
 step on any status poll. Such a step in the same visible run is inside the
 timestamp span, so the timestamps would then include that step's time. In that
 case an observed ingest records the harness-observed span, and a missed ingest
-records `null`.
+records `null`. A refresh or upload that no poll sampled stays inside the
+span: one shorter than a poll interval (`BENCH_INGEST_POLL_INTERVAL`), or one
+that ran before the wait's first poll while the ingest queued behind it.
 
 ---
 
