@@ -831,7 +831,7 @@ bench_out/benchmarking-<name>-<timestamp>.json
     ├── ingest_wall_source     # where ingest_wall_seconds came from (§5.E)
     │                          #   "status_timestamps" = the data manager's run span
     │                          #   "harness_observed"  = approximate, from polling
-    │                          #   "missed"            = an ingest ran but the wait did not watch it
+    │                          #   "missed"            = a run (normally the ingest) ended unwatched
     │                          #   null                = no ingest observed or missed; seconds is null
     │                          #   absent = artifact predates the field
     ├── total_results
@@ -919,8 +919,10 @@ Read them like this:
   ingestion that ran before the benchmark container started polling is missing
   from it, because the harness cannot see backwards, and non-ingest time after
   polling began is included in it, because a phase boundary is all the status
-  payload reports; `"missed"` means an ingest ran but the wait never watched it
-  — **not** that the run found the corpus already built — and
+  payload reports; `"missed"` means a run ended while the wait watched for
+  one, but the wait never saw it progress — **not** that the run found the
+  corpus already built; normally that run is the ingest, but a scheduled
+  refresh or an upload that ran alone looks the same — and
   `ingest_wall_seconds` is then either the timestamp duration or `null`,
   depending on whether usable timestamps were available; a `null`
   `ingest_wall_source` paired with a `null` `ingest_wall_seconds` means no

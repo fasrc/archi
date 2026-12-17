@@ -275,11 +275,13 @@ from:
   of order, tainted by a refresh or upload step, see below, or from a
   different `run_id` than the progress the wait saw); the duration is the
   harness's own observed span.
-- `"missed"` — the wait never saw the ingest progressing, but an ingest ran:
-  the `completed` poll had a `run_id` different from the first poll's, or the
-  first poll was already `completed` with a `finished_at` later than the start
-  of the wait. The duration is the timestamp span when the timestamps are
-  usable, else `null`.
+- `"missed"` — the wait never saw the ingest progressing, but a run ended
+  while it waited: the `completed` poll had a `run_id` different from the
+  first poll's, or the first poll was already `completed` with a `finished_at`
+  later than the start of the wait. Normally that run is the ingest. A
+  scheduled refresh or an upload that ran alone gives the same signal, and the
+  status payload cannot tell them apart. The duration is the timestamp span
+  when the timestamps are usable, else `null`.
 - `null` — the wait never saw the ingest progressing and found no sign one
   ran; `ingest_wall_seconds` is `null` too. An ingest also gives `null` when
   the first poll showed it before its work started (step `initializing`) and

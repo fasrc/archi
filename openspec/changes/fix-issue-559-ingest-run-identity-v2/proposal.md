@@ -25,8 +25,8 @@ None.
 
 ## Impact
 
-- Code: `src/utils/ingestion_status.py` (`build_ingestion_helpers`, `_set_running`, `_finish`), `src/bin/service_benchmark.py` (`wait_for_ingestion_completion`, `run`, `ResultHandler.handle_results`).
-- Tests: `tests/unit/test_ingestion_status_lock.py`, `tests/unit/test_benchmark_ingest_wait.py`, `tests/unit/test_benchmark_report_records_running_config.py`.
+- Code: `src/utils/ingestion_status.py` (`build_ingestion_helpers`, `_set_running`, `_finish`), `src/bin/service_benchmark.py` (`wait_for_ingestion_completion`, `run`, `ResultHandler.handle_results`), `src/utils/generate_benchmark_report.py` (`parse_benchmark_results` and the two provenance renderers, prose only; review of PR #858).
+- Tests: `tests/unit/test_ingestion_status_lock.py`, `tests/unit/test_benchmark_ingest_wait.py`, `tests/unit/test_benchmark_report_records_running_config.py`, `tests/unit/test_benchmark_report_html_provenance.py`, `tests/unit/test_benchmark_report_markdown.py`.
 - API: `/api/ingestion/status` gains three optional keys. Readers that ignore unknown keys are not affected.
 - Artifacts: each benchmark arm record gains `ingest_wall_source`. Older artifacts do not have the key; a reader treats an absent key as "artifact predates the field".
-- Out of scope: the progress counter and the stall budget (#558); the scheduled and upload-triggered status reports (#560); report rendering of the new key.
+- Out of scope: the progress counter and the stall budget (#558); the scheduled and upload-triggered status reports (#560); report rendering of the new key (the reports read it only to keep their prose true; see design Non-Goals).
