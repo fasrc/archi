@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import io
 import json
+from datetime import datetime, timedelta, timezone
 from urllib import error as url_error
 
 import pytest
@@ -29,6 +30,12 @@ from src.bin.service_benchmark import Benchmarker
 
 DM_INTERNAL = "http://data-manager:7871/api/ingestion/status"
 LOCAL_INTERNAL = "http://localhost:7871/api/ingestion/status"
+
+T0 = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+
+
+def _iso(dt):
+    return dt.isoformat()
 
 
 class FakeClock:
@@ -730,3 +737,217 @@ def test_a_refresh_queued_behind_the_ingest_is_not_counted_as_ingest_cost(
 
     assert clock.now - 1000.0 == 25.0, "the wait blocked on the refresh"
     assert elapsed == 10.0
+
+
+# -- Run identity and timestamp duration (issue #559, design.md D1-D4) ------
+
+
+def test_completed_timestamps_give_the_exact_duration(monkeypatch):
+    """D2: usable started_at/finished_at beat the harness-observed span."""
+    _budget_env(monkeypatch, stall="3600", max_wait="0", poll="5")
+    clock = FakeClock()
+    finished = T0 + timedelta(seconds=300)
+    fetch = _scripted(
+        [_running(), _running()]
+        + [
+            {
+                "state": "completed",
+                "step": "done",
+                "started_at": _iso(T0),
+                "finished_at": _iso(finished),
+            }
+        ]
+    )
+
+    bench = _bench()
+    elapsed = bench.wait_for_ingestion_completion(
+        fetch=fetch, clock=clock, sleep=clock.sleep
+    )
+
+    assert elapsed == 300.0
+    assert bench.ingest_wall_source == "status_timestamps"
+
+
+def test_completed_without_timestamps_falls_back_to_harness_observed(monkeypatch):
+    """D2: no timestamps on the payload -- the polled span is all there is."""
+    _budget_env(monkeypatch, stall="3600", max_wait="0", poll="5")
+    clock = FakeClock()
+    fetch = _scripted([_running(), _running(), {"state": "completed", "step": "done"}])
+
+    bench = _bench()
+    elapsed = bench.wait_for_ingestion_completion(
+        fetch=fetch, clock=clock, sleep=clock.sleep
+    )
+
+    assert elapsed == 10.0
+    assert bench.ingest_wall_source == "harness_observed"
+
+
+@pytest.mark.parametrize(
+    "started_at, finished_at",
+    [
+        ("not-a-timestamp", _iso(T0 + timedelta(seconds=300))),
+        (
+            _iso(T0).replace("+00:00", ""),
+            _iso(T0 + timedelta(seconds=300)).replace("+00:00", ""),
+        ),
+        (_iso(T0 + timedelta(seconds=300)), _iso(T0)),
+    ],
+    ids=["unparsable", "naive", "finished-before-started"],
+)
+def test_completed_with_unusable_timestamps_falls_back_without_raising(
+    monkeypatch, started_at, finished_at
+):
+    """D2: a malformed optional field never fails the benchmark."""
+    _budget_env(monkeypatch, stall="3600", max_wait="0", poll="5")
+    clock = FakeClock()
+    fetch = _scripted(
+        [_running(), _running()]
+        + [
+            {
+                "state": "completed",
+                "step": "done",
+                "started_at": started_at,
+                "finished_at": finished_at,
+            }
+        ]
+    )
+
+    bench = _bench()
+    elapsed = bench.wait_for_ingestion_completion(
+        fetch=fetch, clock=clock, sleep=clock.sleep
+    )
+
+    assert elapsed == 10.0
+    assert bench.ingest_wall_source == "harness_observed"
+
+
+def test_completed_with_usable_timestamps_but_a_refresh_step_uses_harness_observed(
+    monkeypatch,
+):
+    """D2's third rule: a refresh inside the visible run taints the timestamps."""
+    _budget_env(monkeypatch, stall="60", max_wait="0", poll="5")
+    clock = FakeClock()
+    finished = T0 + timedelta(seconds=300)
+    fetch = _scripted(
+        [_running(), _running("scheduled:git"), _running("upload")]
+        + [
+            {
+                "state": "completed",
+                "step": "done",
+                "started_at": _iso(T0),
+                "finished_at": _iso(finished),
+            }
+        ]
+    )
+
+    bench = _bench()
+    elapsed = bench.wait_for_ingestion_completion(
+        fetch=fetch, clock=clock, sleep=clock.sleep
+    )
+
+    assert elapsed == 5.0, "the observed span up to the refresh, not the timestamps"
+    assert bench.ingest_wall_source == "harness_observed"
+
+
+def test_missed_ingest_by_differing_run_id_returns_the_timestamp_duration_when_usable(
+    monkeypatch,
+):
+    """D3 rule 1: the completed run_id differs from the first poll's -- missed."""
+    _budget_env(monkeypatch, stall="3600", max_wait="0", poll="5")
+    clock = FakeClock()
+    finished = T0 + timedelta(seconds=120)
+    fetch = _scripted(
+        [{"state": "pending", "step": None, "error": None, "run_id": None}]
+        + [
+            {
+                "state": "completed",
+                "step": "done",
+                "run_id": "r2",
+                "started_at": _iso(T0),
+                "finished_at": _iso(finished),
+            }
+        ]
+    )
+
+    bench = _bench()
+    elapsed = bench.wait_for_ingestion_completion(
+        fetch=fetch, clock=clock, sleep=clock.sleep
+    )
+
+    assert elapsed == 120.0
+    assert bench.ingest_wall_source == "missed"
+
+
+def test_missed_ingest_by_differing_run_id_without_usable_timestamps_returns_none(
+    monkeypatch,
+):
+    """D3 rule 1, without timestamps: still "missed", but nothing to measure."""
+    _budget_env(monkeypatch, stall="3600", max_wait="0", poll="5")
+    clock = FakeClock()
+    fetch = _scripted(
+        [{"state": "pending", "step": None, "error": None, "run_id": None}]
+        + [{"state": "completed", "step": "done", "run_id": "r2"}]
+    )
+
+    bench = _bench()
+    elapsed = bench.wait_for_ingestion_completion(
+        fetch=fetch, clock=clock, sleep=clock.sleep
+    )
+
+    assert elapsed is None
+    assert bench.ingest_wall_source == "missed"
+
+
+def test_missed_ingest_when_first_poll_already_completed_after_harness_start(
+    monkeypatch,
+):
+    """D3 rule 2: the first poll is already `completed`, finished after we started watching."""
+    _budget_env(monkeypatch, stall="3600", max_wait="0", poll="5")
+    clock = FakeClock()
+    wall_now = T0 + timedelta(seconds=60)
+    finished = T0 + timedelta(seconds=120)
+    fetch = _scripted(
+        [
+            {
+                "state": "completed",
+                "step": "done",
+                "started_at": _iso(T0),
+                "finished_at": _iso(finished),
+            }
+        ]
+    )
+
+    bench = _bench()
+    elapsed = bench.wait_for_ingestion_completion(
+        fetch=fetch, clock=clock, sleep=clock.sleep, wall_now=lambda: wall_now
+    )
+
+    assert elapsed == 120.0
+    assert bench.ingest_wall_source == "missed"
+
+
+def test_completed_before_harness_start_is_not_missed(monkeypatch):
+    """D3 rule 2, negative: finished before we started watching -- a reused corpus."""
+    _budget_env(monkeypatch, stall="3600", max_wait="0", poll="5")
+    clock = FakeClock()
+    wall_now = T0 + timedelta(seconds=600)
+    finished = T0 + timedelta(seconds=120)
+    fetch = _scripted(
+        [
+            {
+                "state": "completed",
+                "step": "done",
+                "started_at": _iso(T0),
+                "finished_at": _iso(finished),
+            }
+        ]
+    )
+
+    bench = _bench()
+    elapsed = bench.wait_for_ingestion_completion(
+        fetch=fetch, clock=clock, sleep=clock.sleep, wall_now=lambda: wall_now
+    )
+
+    assert elapsed is None
+    assert bench.ingest_wall_source is None

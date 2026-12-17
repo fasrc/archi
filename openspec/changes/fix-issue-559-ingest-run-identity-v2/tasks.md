@@ -21,7 +21,7 @@
 
 ## 2. Benchmark duration and source (D2, D3, D4)
 
-- [ ] 2.1 In `tests/unit/test_benchmark_ingest_wait.py`, write the failing tests, watch them fail, then make them pass in `Benchmarker.wait_for_ingestion_completion` (`src/bin/service_benchmark.py`) in the same commit. Use the file's `FakeClock`, `_scripted`, and `_running` helpers, and a fixed `wall_now` seam. Tests:
+- [x] 2.1 In `tests/unit/test_benchmark_ingest_wait.py`, write the failing tests, watch them fail, then make them pass in `Benchmarker.wait_for_ingestion_completion` (`src/bin/service_benchmark.py`) in the same commit. Use the file's `FakeClock`, `_scripted`, and `_running` helpers, and a fixed `wall_now` seam. Tests:
       (a) observed progress, and a `completed` payload with `started_at` and `finished_at` 300 s apart → returns `300.0` and `bench.ingest_wall_source == "status_timestamps"`;
       (b) observed progress, no timestamps → the observed span and `"harness_observed"`;
       (c) observed progress, an unparsable `started_at` → `"harness_observed"`, no exception; the same for a naive (no offset) timestamp, and for `finished_at` earlier than `started_at`;
