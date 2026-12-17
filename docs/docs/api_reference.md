@@ -720,7 +720,7 @@ These endpoints are served by the Data Manager service (default port: 7871).
 
 Get current ingestion progress.
 
-The response has four keys:
+The response has seven keys:
 
 | Key | Type | Description |
 |-----|------|-------------|
@@ -728,12 +728,23 @@ The response has four keys:
 | `step` | string or `null` | The current ingestion step, for example `Updating vectorstore`. |
 | `error` | string or `null` | The error message when `state` is `error`. |
 | `progress` | object or `null` | The embedding counter: `{"done": <int>, "total": <int or null>}`. |
+| `run_id` | string or `null` | A UUID4 identifying the current visible run. |
+| `started_at` | string or `null` | The run's start time, ISO 8601 UTC. |
+| `finished_at` | string or `null` | The run's end time, ISO 8601 UTC. |
 
 `progress` is `null` until the embedding loop starts, and each new ingest resets it
 to `null`. After the embedding loop starts, `done` counts the files committed to the
 vectorstore. The counter advances once per committed batch of 25 files. `done` can
 end below `total`, because a file that a loader skips is never counted. After the
 ingest ends, `progress` keeps its last value.
+
+`run_id`, `started_at`, and `finished_at` are all `null` before the first run. A run
+gets a new `run_id` and `started_at` (and `finished_at` becomes `null`) when `state`
+becomes `running` from any other state. `finished_at` is set when `completed` or
+`error` is published. A run that queues behind a running run shares its `run_id` and
+`started_at`, so one span can cover several runs (scheduled refreshes and uploads
+too). A queued run that gets the lock after an `error` gets a new `run_id`. A step
+update inside a run changes none of the three.
 
 **Scheduled refreshes and upload runs** also move through this endpoint. While a
 scheduled source refresh is running, `state` is `running` and `step` is
@@ -763,7 +774,8 @@ refreshes and upload runs.
 
 ```json
 {"state": "running", "step": "Updating vectorstore", "error": null,
- "progress": {"done": 150, "total": 412}}
+ "progress": {"done": 150, "total": 412}, "run_id": "3c1f6b0e-9a2d-4e3b-8b7a-6b6c6a4e2d1f",
+ "started_at": "2026-12-17T10:00:00+00:00", "finished_at": null}
 ```
 
 ### `POST /document_index/embed`

@@ -263,6 +263,30 @@ provenance** block as "Time to ingest". A run that finds the corpus already
 built records `null` there rather than `0` — see
 [Interpreting benchmark results](interpreting_benchmark_results.md).
 
+Each arm also carries `ingest_wall_source`, which says where the duration came
+from:
+
+- `"status_timestamps"` — the wait saw the ingest progressing, and the data
+  manager's `started_at`/`finished_at` timestamps were usable; the duration is
+  the exact span between them.
+- `"harness_observed"` — the wait saw the ingest progressing, but the
+  timestamps were not usable (missing, unparsable, without a UTC offset, out
+  of order, or tainted by a refresh or upload step, see below); the duration is
+  the harness's own observed span.
+- `"missed"` — the wait never saw the ingest progressing, but an ingest ran:
+  the `completed` poll had a `run_id` different from the first poll's, or the
+  first poll was already `completed` with a `finished_at` later than the start
+  of the wait. The duration is the timestamp span when the timestamps are
+  usable, else `null`.
+- `null` — the wait never saw the ingest progressing and found no sign one
+  ran; `ingest_wall_seconds` is `null` too.
+
+The wait uses the timestamps only when it saw no scheduled-refresh or upload
+step on any status poll. Such a step in the same visible run is inside the
+timestamp span, so the timestamps would then include that step's time. In that
+case an observed ingest records the harness-observed span, and a missed ingest
+records `null`.
+
 ---
 
 ## Results
