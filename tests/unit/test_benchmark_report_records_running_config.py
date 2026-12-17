@@ -751,6 +751,38 @@ def test_records_null_not_zero_when_no_ingest_was_observed(tmp_path, monkeypatch
     assert record["ingest_wall_seconds"] is None
 
 
+def test_records_ingest_wall_source_on_the_arm(tmp_path, monkeypatch):
+    """The source names which of the four #559 readings the duration came from."""
+    _pin_corpus(monkeypatch, "sha256:corpus")
+
+    ResultHandler.handle_results(
+        _write(tmp_path, FILE_CONFIG),
+        {},
+        {},
+        running_config=FILE_CONFIG,
+        ingest_wall_seconds=300.0,
+        ingest_wall_source="status_timestamps",
+    )
+
+    assert ResultHandler.results[0]["ingest_wall_source"] == "status_timestamps"
+
+
+def test_ingest_wall_source_is_null_when_not_passed(tmp_path, monkeypatch):
+    """The key is present even for a caller that does not know the source."""
+    _pin_corpus(monkeypatch, "sha256:corpus")
+
+    ResultHandler.handle_results(
+        _write(tmp_path, FILE_CONFIG),
+        {},
+        {},
+        running_config=FILE_CONFIG,
+    )
+
+    record = ResultHandler.results[0]
+    assert "ingest_wall_source" in record
+    assert record["ingest_wall_source"] is None
+
+
 def test_ingest_wall_seconds_is_not_copied_onto_the_run_metadata(tmp_path, monkeypatch):
     """One source of truth. The value is per arm; a sweep runs several arms."""
     _pin_corpus(monkeypatch, "sha256:corpus")

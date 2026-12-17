@@ -119,6 +119,31 @@ _HTML_HOST_NULL = (
 )
 
 
+#: The prose for an ingest duration that the status timestamps gave (#559),
+#: keyed by `ingest_wall_source`. Markup-free, so both renderers can use it.
+#: Any other source (`"harness_observed"`, None, or an older artifact) keeps the
+#: polling-approximation prose of each renderer.
+_INGEST_TIMESTAMP_PROSE = {
+    "status_timestamps": (
+        "the data manager's own span of the ingest run (its started_at to "
+        "finished_at). It covers the whole visible run, so a scheduled refresh "
+        "or an upload that no status poll sampled is inside it."
+    ),
+    "missed": (
+        "the data manager's span of a run that ended while this benchmark "
+        "waited, but that the benchmark did not watch. Normally that run is "
+        "the ingest; a scheduled refresh or an upload that ran alone gives the "
+        "same signal."
+    ),
+}
+
+#: The prose for a null duration with `ingest_wall_source == "missed"` (#559).
+_INGEST_MISSED_NULL_PROSE = (
+    "a run ended while this benchmark waited, but the benchmark did not watch "
+    "it and the status timestamps were not usable. This is not a reused corpus."
+)
+
+
 def _format_seconds(seconds):
     """Seconds for arithmetic, h/m/s so a person can read it.
 
@@ -177,6 +202,9 @@ def parse_benchmark_results(results, metadata):
         # while the run waited, a float means seconds. A plain .get() would
         # collapse the first two into one wrong claim.
         "ingest_wall_seconds": result.get("ingest_wall_seconds", _INGEST_NOT_RECORDED),
+        # How that number was measured (#559). Absent on older artifacts, whose
+        # numbers are all harness-observed; the renderers read None the same.
+        "ingest_wall_source": result.get("ingest_wall_source"),
         # Same three-state distinction for host: sentinel = the artifact
         # predates the field, None = no host reached the artifact (an older
         # deploy, a failed capture, or an unreadable `git_info.yaml`), dict =
@@ -276,10 +304,25 @@ def format_provenance_html(provenance):
         )
 
     ingest = provenance.get("ingest_wall_seconds", _INGEST_NOT_RECORDED)
+    ingest_source = provenance.get("ingest_wall_source")
     if ingest is _INGEST_NOT_RECORDED:
         ingest_line = (
             "<p class='provenance-alert'>Time to ingest is <strong>not "
             "recorded</strong>: this artifact predates the field.</p>"
+        )
+    elif ingest is None and ingest_source == "missed":
+        ingest_line = (
+            "<p class='provenance-alert'>Time to ingest: <strong>not "
+            f"measured</strong> &mdash; {_INGEST_MISSED_NULL_PROSE}</p>"
+        )
+    elif ingest is not None and ingest_source in _INGEST_TIMESTAMP_PROSE:
+        ingest_line = (
+            "<p class='provenance-ok'>Time to ingest: "
+            f"<strong>{_format_seconds(ingest)}</strong> &mdash; "
+            f"{_INGEST_TIMESTAMP_PROSE[ingest_source]} Measured once before the "
+            "sweep, so every arm of this run carries the same figure &mdash; "
+            "where arms report different <code>corpus_fingerprint</code> "
+            "values, it describes only the first.</p>"
         )
     elif ingest is None:
         ingest_line = (
@@ -1365,10 +1408,23 @@ def format_provenance_markdown(provenance):
             )
 
     ingest = provenance.get("ingest_wall_seconds", _INGEST_NOT_RECORDED)
+    ingest_source = provenance.get("ingest_wall_source")
     lines.append("")
     if ingest is _INGEST_NOT_RECORDED:
         lines.append(
             "⏱️ Time to ingest is **not recorded**: this artifact predates the field."
+        )
+    elif ingest is None and ingest_source == "missed":
+        lines.append(
+            f"⏱️ Time to ingest: **not measured** — {_INGEST_MISSED_NULL_PROSE}"
+        )
+    elif ingest is not None and ingest_source in _INGEST_TIMESTAMP_PROSE:
+        lines.append(
+            f"⏱️ Time to ingest: **{_format_seconds(ingest)}** — "
+            f"{_INGEST_TIMESTAMP_PROSE[ingest_source]} Measured once before the "
+            "sweep, so every arm of this run carries the same figure — where "
+            "arms report different `corpus_fingerprint` values, it describes "
+            "only the first."
         )
     elif ingest is None:
         lines.append(

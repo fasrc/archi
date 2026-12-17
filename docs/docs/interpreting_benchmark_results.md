@@ -825,8 +825,14 @@ bench_out/benchmarking-<name>-<timestamp>.json
     ├── configuration_file
     ├── config_version         # this arm's config identity (§5.E)
     ├── ingest_wall_seconds    # cost of building this corpus (§5.E)
-    │                          #   float = seconds, harness-observed
-    │                          #   null  = no ingest seen (corpus reused)
+    │                          #   float = seconds (ingest_wall_source says how measured)
+    │                          #   null  = not measured (ingest_wall_source says why)
+    │                          #   absent = artifact predates the field
+    ├── ingest_wall_source     # where ingest_wall_seconds came from (§5.E)
+    │                          #   "status_timestamps" = the data manager's run span
+    │                          #   "harness_observed"  = approximate, from polling
+    │                          #   "missed"            = a run (normally the ingest) ended unwatched
+    │                          #   null                = no ingest observed or missed; seconds is null
     │                          #   absent = artifact predates the field
     ├── total_results
     │   ├── aggregate_<metric>  # null when nothing was scored; 0.0 is a real score
@@ -886,6 +892,7 @@ for Postgres or the config file to still exist.
 | `<arm>.config_version.divergence_from_selected_file` | per arm | Did the run use the config you selected? |
 | `<arm>.corpus_fingerprint` | per arm | Did they see the same documents? (§3.3) |
 | `<arm>.ingest_wall_seconds` | per arm | What did building those documents cost? |
+| `<arm>.ingest_wall_source` | per arm | Where did that cost come from — the data manager's run span, a polling approximation, or a missed ingest? |
 
 Read them like this:
 
@@ -903,18 +910,30 @@ Read them like this:
 - **`ingest_wall_seconds`** → what the corpus above cost to build, in seconds.
   Some settings — document categorization, chunking strategy — are paid for
   almost entirely at ingest, and this is the only place that price is recorded.
-  Read the three states apart: a **float** is a measurement; **`null`** means no
-  ingest was observed while the run waited, which normally means it found the
-  corpus already built; an **absent key** means the artifact predates the field.
-  It is *harness-observed* — the span from the first status poll reporting
-  progress to the one reporting `completed` — and it is an **approximation, not
-  a measurement**, with error in both directions. Ingestion that ran before the
-  benchmark container started polling is missing from it, because the harness
-  cannot see backwards; non-ingest time after polling began is included in it,
-  because a phase boundary is all the status payload reports. Time queued
-  behind another data-manager task is excluded. Use it to compare arms of the
-  same shape, not as the ingest's true duration; an exact figure needs
-  `started_at`/`finished_at` from the data-manager (#428).
+  Read it next to `ingest_wall_source`, which says where the number came from:
+  `"status_timestamps"` is the span between the data manager's `started_at`
+  and `finished_at`, which covers the whole visible run, so a refresh or
+  upload that no status poll sampled is inside it; `"harness_observed"` is
+  the span from the first status poll reporting progress to the one reporting
+  `completed`, an **approximation, not a measurement**, with error in both directions —
+  ingestion that ran before the benchmark container started polling is missing
+  from it, because the harness cannot see backwards, and non-ingest time after
+  polling began is included in it, because a phase boundary is all the status
+  payload reports; `"missed"` means a run ended while the wait watched for
+  one, but the wait never saw it progress — **not** that the run found the
+  corpus already built; normally that run is the ingest, but a scheduled
+  refresh or an upload that ran alone looks the same — and
+  `ingest_wall_seconds` is then either the timestamp duration or `null`,
+  depending on whether usable timestamps were available; a `null`
+  `ingest_wall_source` paired with a `null` `ingest_wall_seconds` means no
+  ingest was observed and the wait found no sign that one ran, which normally
+  means the run found the corpus already built. An **absent key** (either
+  field) means the artifact predates it. Time queued behind another
+  data-manager task is excluded from the harness-observed span. Use it to compare arms of the same shape. A
+  number from the timestamps (`ingest_wall_source` is `"status_timestamps"`,
+  or `"missed"` with a float) is the data manager's own span of the run, not a
+  polling approximation; it can still include a refresh or upload that no poll
+  sampled.
 
   There is **one ingest wait per invocation**, not one per arm, so every arm of
   a `-cd` sweep carries the same number. The check that tells you whether it

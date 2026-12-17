@@ -905,3 +905,32 @@ def test_markdown_has_no_token_section_for_an_artifact_without_the_field():
             _CONFIG, "ragas-bench", "2026-08-28", {"q": _ok_row()}, _TOTALS, provenance
         )
         assert "Answering-model tokens" not in md
+
+
+def test_provenance_does_not_call_a_timestamp_duration_a_polling_approximation():
+    """#559: `status_timestamps` is the data manager's span, not the polled one."""
+    md = _provenance_md(
+        ingest_wall_seconds=300.0, ingest_wall_source="status_timestamps"
+    )
+
+    assert "5m 0s" in md
+    assert "approximation" not in md
+    assert "started_at" in md
+    assert "every arm" in md
+
+
+def test_provenance_says_a_missed_ingest_with_a_duration_was_not_watched():
+    md = _provenance_md(ingest_wall_seconds=300.0, ingest_wall_source="missed")
+
+    assert "did not watch" in md
+    assert "approximation" not in md
+    assert "every arm" in md
+
+
+def test_provenance_does_not_call_a_missed_null_a_reused_corpus():
+    """#559: `missed` + null means a run ended unwatched, not a reused corpus."""
+    md = _provenance_md(ingest_wall_seconds=None, ingest_wall_source="missed")
+
+    assert "not measured" in md
+    assert "did not watch" in md
+    assert "reused an existing corpus" not in md

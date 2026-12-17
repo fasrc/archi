@@ -663,6 +663,7 @@ class ResultHandler:
         category_map_before: Optional[str] = None,
         agent_md_sha256: Optional[str] = None,
         ingest_wall_seconds: Optional[float] = None,
+        ingest_wall_source: Optional[str] = None,
         modes_executed: Optional[Set[str]] = None,
         retrieval_identity: Optional[Dict[str, Any]] = None,
         judge_usage: Optional[Dict[str, Any]] = None,
@@ -802,13 +803,21 @@ class ResultHandler:
             "category_map_unchanged_at_endpoints": category_map_unchanged,
             # The prompt this arm ran, as load_agent_spec parsed it.
             "agent_md_sha256": agent_md_sha256,
-            # What the corpus above COST to build, in harness-observed seconds.
-            # Three readings, kept distinct on purpose: key absent = artifact
-            # predates the field; null = no ingest was observed (the run reused
-            # an existing corpus); a float = seconds. Never 0.0 for "not
-            # measured". Recorded per arm and nowhere else -- a sweep runs
-            # several arms, so a run-level copy would label them all with one.
+            # What the corpus above COST to build, in seconds. Three readings,
+            # kept distinct on purpose: key absent = artifact predates the
+            # field; null = not measured (`ingest_wall_source` says why); a
+            # float = seconds. Never 0.0 for "not measured". Recorded per arm
+            # and nowhere else -- a sweep runs several arms, so a run-level
+            # copy would label them all with one.
+            # `ingest_wall_source` names which #559 reading the duration came
+            # from: `None` (no ingest was observed and the wait found no sign
+            # that one ran -- normally a reused corpus), `"harness_observed"`
+            # (the wait's own observed span), `"status_timestamps"` (the span
+            # of the status payload's visible run), or `"missed"` (an ingest
+            # ran but the wait did not watch it; seconds is the timestamp span
+            # or null). Key absent = artifact predates the field.
             "ingest_wall_seconds": ingest_wall_seconds,
+            "ingest_wall_source": ingest_wall_source,
             # Per arm, not per file. One invocation runs every config in the
             # sweep directory (the `while self.all_config_files` loop), so a
             # single version on the metadata block would label every arm with
@@ -1634,6 +1643,22 @@ _INGEST_UPLOAD_STEP = "upload"
 def _is_refresh_step(step: Any) -> bool:
     step = str(step).strip().lower()
     return step == _INGEST_UPLOAD_STEP or step.startswith(_INGEST_REFRESH_STEP_PREFIX)
+
+
+def _parse_aware_ingest_timestamp(value: Any) -> Optional[datetime]:
+    """Parse an ISO-8601 ingest timestamp to an aware datetime, or `None`.
+
+    `None` covers a parse failure (`TypeError`, `ValueError`) and a naive
+    (offset-less) result -- the wait must never fail a benchmark on a
+    malformed optional status field.
+    """
+    try:
+        parsed = datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        return None
+    if parsed.tzinfo is None:
+        return None
+    return parsed
 
 
 def _ingest_progress_done(payload: Dict[str, Any]) -> Optional[int]:
@@ -2606,6 +2631,7 @@ class Benchmarker:
                 # `corpus_unchanged_at_endpoints`: a re-ingest landing wholly
                 # between two arms leaves that boolean True on both sides.
                 ingest_wall_seconds=ingest_wall_seconds,
+                ingest_wall_source=getattr(self, "ingest_wall_source", None),
                 retrieval_identity=arm_identity,
                 judge_usage=getattr(self, "_judge_usage", None),
                 ragas_scored=getattr(self, "_ragas_scored", None),
@@ -2825,6 +2851,7 @@ class Benchmarker:
         fetch: Optional[Callable[[str], Dict[str, Any]]] = None,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
+        wall_now: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
     ) -> Optional[float]:
         """Block until the data-manager reports ingestion complete.
 
@@ -2839,11 +2866,22 @@ class Benchmarker:
         included. It approximates the ingest rather than measuring it, and errs
         in both directions: ingestion that ran before this container started
         polling cannot be seen at all, and non-ingest time after polling began
-        is counted. An exact figure needs `started_at`/`finished_at` in the
-        status payload, which is a data-manager change (#428).
+        is counted.
 
-        `fetch`, `clock` and `sleep` are injection seams for the tests only;
-        production calls this with no arguments.
+        When the `completed` payload carries usable `started_at`/`finished_at`
+        timestamps (both parse to aware datetimes, `finished_at >= started_at`,
+        no refresh or upload step was seen on any answered poll, and its
+        `run_id` is the one of the first progressing poll when both are
+        known), those timestamps give the duration of the visible run instead.
+        A refresh or upload that no poll sampled stays inside that span. `self.ingest_wall_source`
+        records which measurement was used: `"status_timestamps"` (the
+        timestamps), `"harness_observed"` (the polled span), `"missed"` (an
+        ingest ran but this wait never saw it progressing -- detected by a
+        `run_id` change or a first poll already `completed` after this wait
+        started), or `None` (nothing was measured, e.g. a reused corpus).
+
+        `fetch`, `clock`, `sleep`, and `wall_now` are injection seams for the
+        tests only; production calls this with no arguments.
 
         Neither bound on this wait is a total-runtime deadline on a *healthy*
         ingest. `BENCH_INGEST_WAIT_TIMEOUT` is a **stall** budget: it restarts
@@ -2890,6 +2928,8 @@ class Benchmarker:
             f"http://localhost:{dm_external_port}/api/ingestion/status",
             f"http://host.containers.internal:{dm_external_port}/api/ingestion/status",
         ]
+        self.ingest_wall_source: Optional[str] = None
+        harness_start_wall = wall_now()
         start_time = clock()
         last_ok_at = start_time
         last_ok_url: Optional[str] = None
@@ -2911,6 +2951,21 @@ class Benchmarker:
         ingest_ended_at: Optional[float] = None
         last_done: Optional[int] = None
         attempt = 0
+        # The run identity of the very first answered poll (any state), and
+        # whether that poll was itself already `completed` -- D3's two tells
+        # for an ingest this wait never saw progressing.
+        first_poll_seen = False
+        first_poll_run_id: Any = None
+        first_poll_state: Optional[str] = None
+        first_poll_finished_at: Any = None
+        # Set on ANY answered poll, not just ones inside the observed ingest
+        # span -- D2's third rule taints the timestamps even if the refresh
+        # was seen before the ingest's own first progressing poll.
+        saw_refresh_or_upload_step = False
+        # The run identity at the first progressing poll. A failed upload can
+        # publish `error` mid-ingest, and the ingest's next step then starts a
+        # new identity; the `completed` timestamps then cover only the tail.
+        observed_run_id: Any = None
 
         logger.info(
             "Waiting for data-manager ingestion to complete before benchmarking..."
@@ -2963,21 +3018,74 @@ class Benchmarker:
                 last_ok_url = status_url
                 last_state = state
                 last_step = step
+                if not first_poll_seen:
+                    first_poll_seen = True
+                    first_poll_run_id = payload.get("run_id")
+                    first_poll_state = state
+                    first_poll_finished_at = payload.get("finished_at")
+                if _is_refresh_step(step):
+                    saw_refresh_or_upload_step = True
                 if _ingest_is_progressing(state, step, done=done, last_done=last_done):
                     last_ok_at = clock()
                     last_done = done
                     if not _is_refresh_step(step):
                         if ingest_started_at is None:
                             ingest_started_at = last_ok_at
+                            observed_run_id = payload.get("run_id")
                     elif ingest_started_at is not None and ingest_ended_at is None:
                         ingest_ended_at = last_ok_at
 
                 if state == "completed":
                     logger.info("Data-manager ingestion completed; starting benchmark.")
+                    started_dt = _parse_aware_ingest_timestamp(
+                        payload.get("started_at")
+                    )
+                    finished_dt = _parse_aware_ingest_timestamp(
+                        payload.get("finished_at")
+                    )
+                    timestamp_duration: Optional[float] = None
+                    if (
+                        started_dt is not None
+                        and finished_dt is not None
+                        and finished_dt >= started_dt
+                    ):
+                        timestamp_duration = (finished_dt - started_dt).total_seconds()
+                    completed_run_id = payload.get("run_id")
+                    timestamps_usable = (
+                        timestamp_duration is not None
+                        and not saw_refresh_or_upload_step
+                        and (
+                            observed_run_id is None
+                            or completed_run_id is None
+                            or completed_run_id == observed_run_id
+                        )
+                    )
+
                     if ingest_started_at is None:
+                        missed = (
+                            completed_run_id is not None
+                            and completed_run_id != first_poll_run_id
+                        )
+                        if not missed and first_poll_state == "completed":
+                            first_finished_dt = _parse_aware_ingest_timestamp(
+                                first_poll_finished_at
+                            )
+                            missed = (
+                                first_finished_dt is not None
+                                and first_finished_dt > harness_start_wall
+                            )
+                        if missed:
+                            self.ingest_wall_source = "missed"
+                            return timestamp_duration if timestamps_usable else None
+                        self.ingest_wall_source = None
                         return None
+
+                    if timestamps_usable:
+                        self.ingest_wall_source = "status_timestamps"
+                        return timestamp_duration
                     if ingest_ended_at is None:
                         ingest_ended_at = clock()
+                    self.ingest_wall_source = "harness_observed"
                     return ingest_ended_at - ingest_started_at
                 if state == "error":
                     raise RuntimeError(

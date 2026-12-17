@@ -407,3 +407,41 @@ def test_html_shows_no_tag_line_for_artifact_without_embedding_tag_key():
     html = _html()
 
     assert "embedding model tag" not in html
+
+
+def test_parse_carries_ingest_wall_source_through_to_provenance():
+    """#559: the renderers pick their prose by the source, so the parser keeps it."""
+    results, metadata = _results(
+        ingest_wall_seconds=300.0, ingest_wall_source="status_timestamps"
+    )
+
+    _, _, _, _, _, provenance = parse_benchmark_results(results, metadata)
+
+    assert provenance["ingest_wall_source"] == "status_timestamps"
+
+
+def test_html_does_not_call_a_timestamp_duration_a_polling_approximation():
+    """#559: `status_timestamps` is the data manager's span, not the polled one."""
+    html = _html(ingest_wall_seconds=300.0, ingest_wall_source="status_timestamps")
+
+    assert "5m 0s" in html
+    assert "approximation" not in html
+    assert "started_at" in html
+    assert "every arm" in html
+
+
+def test_html_says_a_missed_ingest_with_a_duration_was_not_watched():
+    html = _html(ingest_wall_seconds=300.0, ingest_wall_source="missed")
+
+    assert "did not watch" in html
+    assert "approximation" not in html
+    assert "every arm" in html
+
+
+def test_html_does_not_call_a_missed_null_a_reused_corpus():
+    """#559: `missed` + null means a run ended unwatched, not a reused corpus."""
+    html = _html(ingest_wall_seconds=None, ingest_wall_source="missed")
+
+    assert "not measured" in html
+    assert "did not watch" in html
+    assert "reused an existing corpus" not in html
