@@ -1233,9 +1233,8 @@ logs, and reports according to the sensitivity of the evaluation set.
 #### Price a run from recorded tokens
 
 Token records cover the QA workflow's own LLM calls (atom extraction, the tested
-agent, the comparator) and the RAGAS judge in benchmark runs. The benchmark's
-tested model (the SUT) is **not** recorded: `judge_usage` counts only the judge, so
-pricing a benchmark run from these records leaves out the SUT's tokens.
+agent, the comparator), and in benchmark runs both the RAGAS judge (`judge_usage`)
+and the tested model, the SUT (`usage` on each question, `answer_usage` on each arm).
 
 **Where `usage` appears:**
 
@@ -1250,6 +1249,11 @@ pricing a benchmark run from these records leaves out the SUT's tokens.
   the phase totals (each is `null` if no rows reported usage for that phase).
 - Benchmark arm entries → `judge_usage` — the ragas judge's token usage for that arm
   (`null` when ragas did not run).
+- Benchmark question entries (`single_question_results.<id>`) → `usage` — the SUT's
+  token usage for that question's agent call, failed questions included (`null` when the
+  agent made no model call). The arm's `answer_usage` is the sum of these entries (`null`
+  when no question recorded a call); the Markdown report shows it as "Answering-model
+  tokens". A result file written before these fields has neither key.
 
 **Shape (the same everywhere):**
 
@@ -1275,6 +1279,11 @@ pricing a benchmark run from these records leaves out the SUT's tokens.
 `calls` counts LLM requests. A request that returns several candidates (`n > 1`)
 counts as one call with its request-level tokens, not once for each candidate.
 
+An entry also has `cache_read_tokens` and `cache_write_tokens` when the provider reported
+prompt-cache counts; a total has them when one of its entries does. A key that is absent
+means "not reported", not zero. In the benchmark's `usage` and `answer_usage`, a block where
+every call reported no usage has `null` token counts, not `0`.
+
 **Calculating cost:**
 
 Sum over every entry in `by_model` using your provider's per-token rates:
@@ -1291,13 +1300,30 @@ where `rate_in` and `rate_out` are the per-token input and output prices for tha
 - `unreported_calls > 0` means that many LLM calls finished without sending token counts;
   those tokens were consumed but are not measurable here.
 - A call that raised before it finished left no usage event and is not counted in any field.
-- `input_tokens` is one total. When a provider bills cached-read or cache-creation
-  input tokens at a different rate, that split is not kept here, so the formula
-  gives an estimate that can be higher or lower than the bill.
+- The cache counts relate to `input_tokens` differently for each provider, so price them
+  per provider. Without the cache keys, the formula above gives an estimate that can be
+  higher or lower than the bill.
+    - `openrouter`, `openai` and other OpenAI-style providers: `input_tokens` already
+      includes `cache_read_tokens`. Price `input_tokens − cache_read_tokens` at the input
+      rate and `cache_read_tokens` at the cache-read rate. These records never have
+      `cache_write_tokens`: OpenRouter reports cache writes, but `langchain-openai` does
+      not carry them. For a model that bills cache writes (on OpenRouter, GPT-5.6 and
+      later, and models with explicit cache breakpoints, which archi does not send),
+      this estimate is lower than the bill.
+    - `huit_bedrock_converse`: `input_tokens` is Bedrock's `inputTokens`, which leaves out
+      the cached tokens. Price `cache_read_tokens` and `cache_write_tokens` on top of
+      `input_tokens`. archi sends no Bedrock cache point today, so these keys are normally
+      absent.
+- In the benchmark, `usage` covers every model call made while the agent answers the
+  question: the calls inside its run, and the three calls the agent makes with no
+  callbacks (the history summary before the run, the wrap-up answer after a step limit,
+  and the shortened retry after a context overflow). The QA workflow's records do not
+  yet count those three calls (issue #597).
 - A retry run directory copies rows from its parent; those rows carry the parent run's usage,
   so the retry totals include them.
-- `provider` is always `services.chat_app.default_provider`, also for a model that a
-  pipeline declares on another provider and for LLM calls inside tools. `model` comes
+- `provider` is always the configured default provider (`services.chat_app.default_provider`,
+  or the arm's provider in a benchmark), also for a model that a pipeline declares on
+  another provider and for LLM calls inside tools. `model` comes
   from the response, so check `provider` before you pick a rate (issue #597).
 
 ## Troubleshooting

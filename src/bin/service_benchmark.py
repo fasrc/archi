@@ -23,6 +23,12 @@ from src.archi.pipelines.agents.agent_spec import AgentSpecError, load_agent_spe
 from src.archi.providers import get_model
 from src.archi.providers.local_provider import LocalProvider
 from src.bin.benchmark_sut import apply_sut_local_provider, resolve_local_mode
+from src.utils.benchmark_answer_usage import (
+    answer_recorder,
+    arm_answer_usage,
+    question_usage,
+    recording,
+)
 from src.utils.benchmark_provenance import (
     asserted_config_divergence,
     canonical_source_url,
@@ -850,6 +856,9 @@ class ResultHandler:
             # no judge ran; always present on new artifacts so old/new are
             # distinguishable by key presence only.
             "judge_usage": judge_usage if ragas_ran else None,
+            # The answering model's tokens, the sum of each question's `usage`
+            # (#835). Null when no question recorded a model call.
+            "answer_usage": arm_answer_usage(results),
             # The effective judge identity (provider, model, endpoint, mode) for
             # this arm (#618). Null mirrors ragas_effective_settings: no judge ran,
             # or every answer failed so the judge never started.
@@ -2431,10 +2440,13 @@ class Benchmarker:
         question = question_item["user_input"]
         reference_answer = question_item.get("reference", "")
         reference_sources = question_item.get("sources", "N/A")
+        # The answering model's tokens for this question (#835).
+        recorder = answer_recorder(getattr(self, "_chain_kwargs", None))
         try:
             formatted_question = [("User", question)]
             start = time.perf_counter()
-            result = self.chain(history=formatted_question)
+            with recording(recorder):
+                result = self.chain(history=formatted_question, callbacks=[recorder])
             end = time.perf_counter()
             logger.info(
                 f"Finished answering question: {question_id} ({end - start:.2f}s)"
@@ -2456,6 +2468,7 @@ class Benchmarker:
             q_results["answer"] = result["answer"]
             q_results["status"] = status
             q_results["messages"] = self.prepare_messages(result.get("messages", []))
+            q_results["usage"] = question_usage(recorder)
 
             match_fields_list, formatted_reference_sources = (
                 self._resolve_reference_match_fields(
@@ -2517,16 +2530,15 @@ class Benchmarker:
                 question_id,
                 exc,
             )
-            return {
-                "q_results": build_failure_entry(
-                    question=question,
-                    reference_answer=reference_answer,
-                    error=exc,
-                    question_item=question_item,
-                ),
-                "dataset_result": None,
-                "matches": None,
-            }
+            failure = build_failure_entry(
+                question=question,
+                reference_answer=reference_answer,
+                error=exc,
+                question_item=question_item,
+            )
+            # The calls made before the failure were still spent.
+            failure["usage"] = question_usage(recorder)
+            return {"q_results": failure, "dataset_result": None, "matches": None}
 
     def run(self):
         _result_ts = ResultHandler.result_timestamp()
