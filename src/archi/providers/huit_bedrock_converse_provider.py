@@ -23,6 +23,7 @@ this module builds, so a caller never has to know which model it is talking to:
 from __future__ import annotations
 
 import json
+import math
 import re
 import time
 from typing import (
@@ -49,6 +50,7 @@ from langchain_core.messages import (
     ToolCall,
     ToolMessage,
 )
+from langchain_core.messages.utils import count_tokens_approximately
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.runnables import Runnable
 from langchain_core.tools import BaseTool
@@ -64,6 +66,9 @@ from src.archi.providers.base import (
 from src.utils.logging import get_logger
 
 logger = get_logger(__name__)
+
+# `count_tokens_approximately`'s default, so text and messages count the same way.
+CHARS_PER_TOKEN = 4.0
 
 
 DEFAULT_HUIT_BEDROCK_CONVERSE_BASE_URL = (
@@ -476,6 +481,20 @@ class HuitBedrockConverseChat(BaseChatModel):
         if tool_choice is not None:
             kwargs["tool_choice"] = to_converse_tool_choice(tool_choice)
         return self.bind(tools=[to_converse_tool(tool) for tool in tools], **kwargs)
+
+    # LangChain's default counts with a GPT-2 tokenizer that `transformers` loads
+    # from Hugging Face files; when that load fails, BaseReActAgent does not trim the
+    # history. Count with the in-loop context bound's estimator instead (#848): no
+    # network, no download, and the same count in every container.
+    def get_num_tokens_from_messages(
+        self, messages: List[BaseMessage], tools: Optional[Sequence] = None
+    ) -> int:
+        return count_tokens_approximately(
+            messages, tools=list(tools) if tools else None
+        )
+
+    def get_num_tokens(self, text: str) -> int:
+        return math.ceil(len(text) / CHARS_PER_TOKEN)
 
     def _generate(
         self,
