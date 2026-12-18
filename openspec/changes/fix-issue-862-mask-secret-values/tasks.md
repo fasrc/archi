@@ -78,7 +78,7 @@
 
 ## 2. The call sites and the docs
 
-- [ ] 2.1 Red then green for the call sites, then the docs, in ONE commit (design D5-D7).
+- [x] 2.1 Red then green for the call sites, then the docs, in ONE commit (design D5-D7).
       1. `git apply --check -p1` then `git apply -p1 --include='tests/*'` on
          `D-call-sites.diff`. Run `tests/unit/test_cli_secret_masking.py`: `10 failed`. Each
          failure is an `AssertionError` on the fake value `sk-test-FAKE-0123456789` (or

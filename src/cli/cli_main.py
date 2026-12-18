@@ -38,6 +38,7 @@ from src.cli.utils.helpers import (
     _load_rendered_configs,
     _validate_non_chatbot_sections,
 )
+from src.cli.utils.redaction import deployment_secret_values, mask_secret_values
 from src.cli.utils.service_builder import ServiceBuilder
 from src.utils.benchmark_schema import preflight_benchmark_configs
 from src.utils.evaluations_config import refuse_agent_config_inside_deployment
@@ -177,6 +178,9 @@ def create(
             "Example: archi create --name mybot --podman ..."
         )
 
+    # Known secret values, masked in a failure message (issue #862). Empty until
+    # the SecretsManager below loads them.
+    secret_values = ()
     try:
         # Validate inputs
         validate_services_selection(services)
@@ -208,6 +212,7 @@ def create(
                 # validate_secrets() handler below ever sees it.
                 raise click.ClickException(f"{env_error}\n{_ENV_FILE_HINT}")
             raise
+        secret_values = tuple(secrets_manager.secrets.values())
 
         # Resolve enabled sources from config (no CLI source overrides).
         # Keep links enabled by default.
@@ -366,7 +371,9 @@ def create(
 
         # Host-side seeding removed; container config-seed handles schema + ingestion before services start.
 
-        deployment_manager = DeploymentManager(compose_config.use_podman)
+        deployment_manager = DeploymentManager(
+            compose_config.use_podman, secret_values=secret_values
+        )
         deployment_manager.start_deployment(base_dir)
 
         # Log success
@@ -391,10 +398,14 @@ def create(
         # before teardown is the contract, a refusal that exits 0 would tell a
         # calling script the replacement succeeded (fasrc/archi#287).
         if verbosity >= 4:
-            traceback.print_exc()
+            click.echo(
+                mask_secret_values(traceback.format_exc(), secret_values),
+                err=True,
+                nl=False,
+            )
         if isinstance(e, click.ClickException):
             raise
-        raise click.ClickException(str(e))
+        raise click.ClickException(mask_secret_values(str(e), secret_values))
 
 
 @click.command()
@@ -688,7 +699,13 @@ def restart(
                 f"Warning: could not update source code before rebuild: {e}", err=True
             )
 
-    deployment_manager = DeploymentManager(use_podman=podman)
+    # Compose reads the deployment's own .env and secrets/ files, so those are
+    # the values to mask (issue #862). A restart without --env-file builds no
+    # SecretsManager that holds them.
+    deployment_manager = DeploymentManager(
+        use_podman=podman,
+        secret_values=deployment_secret_values(deployment_dir),
+    )
     deployment_manager.restart_service(
         deployment_dir=deployment_dir,
         service_name=service,
@@ -850,6 +867,9 @@ def evaluate(
 
     gpu = other_flags.get("gpu-ids") != None
 
+    # Known secret values, masked in a failure message (issue #862). Empty until
+    # the SecretsManager below loads them.
+    secret_values = ()
     try:
         base_dir = Path(ARCHI_DIR) / f"archi-{name}"
 
@@ -888,6 +908,7 @@ def evaluate(
         handle_existing_deployment(base_dir, name, force)
 
         secrets_manager = SecretsManager(env_file, config_manager)
+        secret_values = tuple(secrets_manager.secrets.values())
 
         # Services for benchmarking: PostgreSQL is required
         enabled_services = ["postgres", "benchmarking"]
@@ -979,7 +1000,9 @@ def evaluate(
             **other_flags,
         )
 
-        deployment_manager = DeploymentManager(compose_config.use_podman)
+        deployment_manager = DeploymentManager(
+            compose_config.use_podman, secret_values=secret_values
+        )
         deployment_manager.start_deployment(base_dir)
     except Exception as e:
         # Always surface a failing exit status. Previously verbosity >= 4 printed
@@ -987,8 +1010,16 @@ def evaluate(
         # silently swallowing the fail-fast bank preflight at -v 4. Print the
         # traceback for debugging, then still fail.
         if verbosity >= 4:
-            traceback.print_exc()
-        raise click.ClickException(f"Failed due to the following exception: {e}")
+            click.echo(
+                mask_secret_values(traceback.format_exc(), secret_values),
+                err=True,
+                nl=False,
+            )
+        raise click.ClickException(
+            mask_secret_values(
+                f"Failed due to the following exception: {e}", secret_values
+            )
+        )
 
 
 @click.command()
