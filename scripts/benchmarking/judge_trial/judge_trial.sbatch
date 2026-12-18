@@ -56,6 +56,14 @@ else
   PKG="${TRIAL_HOME:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)}"
 fi
 [ -f "$PKG/scripts/trial_score.py" ] || die "$PKG is not the package root (no scripts/trial_score.py); submit from the package root or set TRIAL_HOME"
+# Which scorer of the package runs per bundle. trial_score.py gives the RAGAS scores;
+# coverage_score.py gives reference coverage (did the answer say what the reference says).
+# Give a scorer its own output root: a bundle with a scores file there is skipped.
+SCORER_SCRIPT="${TRIAL_SCORER_SCRIPT:-trial_score.py}"
+case "$SCORER_SCRIPT" in
+  */* | .* | "") die "TRIAL_SCORER_SCRIPT=$SCORER_SCRIPT must be a file name under scripts/, not a path" ;;
+esac
+[ -f "$PKG/scripts/$SCORER_SCRIPT" ] || die "TRIAL_SCORER_SCRIPT=$SCORER_SCRIPT: no $PKG/scripts/$SCORER_SCRIPT"
 JUDGE_ENV="$PKG/judges/$JUDGE.env"
 VLLM_IMAGE="${TRIAL_VLLM_IMAGE:-$PKG/images/vllm-openai-v0.32.0-cu129.sif}"
 SCORER_IMAGE="${TRIAL_SCORER_IMAGE:-$PKG/images/archi-scorer.sif}"
@@ -250,7 +258,7 @@ score_cmd() { # $1 = bundle folder
     --env "ARCHI_ROOT=$ARCHI_ROOT"
     --env "SLURM_JOB_ID=${SLURM_JOB_ID:-}" --env "SLURM_RESTART_COUNT=${SLURM_RESTART_COUNT:-0}"
     "$PINNED_SCORER"
-    python3 "$PKG/scripts/trial_score.py"
+    python3 "$PKG/scripts/$SCORER_SCRIPT"
     --bundle "$1" --out-dir "$OUT_DIR" --judge-env "$JUDGE_ENV" --socket "$SOCK"
     --metrics "$METRICS" --chunk-size "$CHUNK_SIZE" ${MAX_WORKERS:+--max-workers "$MAX_WORKERS"}
     --server-image-digest "$SERVER_IMAGE_DIGEST" --scorer-image-digest "$SCORER_IMAGE_DIGEST"

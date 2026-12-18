@@ -121,3 +121,23 @@ def test_a_bundles_dir_with_a_slash_is_refused(tmp_path):
     proc = _dry_run(pkg, TRIAL_BUNDLES_DIR="../elsewhere")
     assert proc.returncode == 1
     assert "TRIAL_BUNDLES_DIR" in proc.stderr
+
+
+def test_the_scorer_script_can_be_another_file_of_the_package(tmp_path):
+    pkg = _package(tmp_path)
+    (pkg / "scripts" / "coverage_score.py").write_text("# stand-in\n")
+    proc = _dry_run(pkg, TRIAL_SCORER_SCRIPT="coverage_score.py")
+    assert proc.returncode == 0, proc.stderr
+    score = next(l for l in proc.stdout.splitlines() if "coverage_score.py" in l)
+    assert f"{pkg.resolve()}/scripts/coverage_score.py" in score
+    assert "trial_score.py --bundle" not in proc.stdout
+
+
+def test_a_scorer_script_that_is_missing_or_a_path_is_refused(tmp_path):
+    pkg = _package(tmp_path)
+    missing = _dry_run(pkg, TRIAL_SCORER_SCRIPT="nope.py")
+    assert missing.returncode == 1
+    assert "TRIAL_SCORER_SCRIPT" in missing.stderr
+    path = _dry_run(pkg, TRIAL_SCORER_SCRIPT="../trial_score.py")
+    assert path.returncode == 1
+    assert "TRIAL_SCORER_SCRIPT" in path.stderr

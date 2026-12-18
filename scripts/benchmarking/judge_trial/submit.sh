@@ -58,6 +58,9 @@ for judge in "${JUDGES[@]}"; do
   cmd=(sbatch --job-name "archi-judge-trial-$judge" --gres="gpu:$gpus" --mem="$mem" -t "$time_limit"
     --output "logs/archi-judge-trial-$judge-%j.out")
   [ -z "$PARTITION" ] || cmd+=(-p "$PARTITION")
+  # TRIAL_EXCLUDE=node1,node2 keeps the job off nodes with a faulty GPU (2026-12-17:
+  # holygpu8a12204 failed two jobs with "CUDA-capable device(s) is/are busy or unavailable").
+  [ -z "${TRIAL_EXCLUDE:-}" ] || cmd+=(--exclude "$TRIAL_EXCLUDE")
   cmd+=("$PKG/scripts/judge_trial.sbatch" "$judge")
   if [ -n "${DRY:-}" ]; then
     printf '%q ' "${cmd[@]}"; echo
