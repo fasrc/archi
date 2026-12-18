@@ -5040,7 +5040,9 @@ class FlaskAppWrapper(object):
         )
 
     def terms_accept(self):
-        return accept_response(session, self.terms_settings)
+        return accept_response(
+            session, self.terms_settings, request.form.get("version")
+        )
 
     def like(self):
         self.chat.lock.acquire()

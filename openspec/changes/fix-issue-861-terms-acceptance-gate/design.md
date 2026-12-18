@@ -134,12 +134,12 @@ with a message that names the key. This line runs before any route is registered
 ### D5. The accept route and the terms page
 
 `terms_gate.accept_response(session, settings)`: when `settings.require_acceptance` is
-false, `abort(404)`; else `record_acceptance(...)` and return `redirect(url_for("index"))`
+false, `abort(404)`; when the posted form's `version` field is missing or differs from `settings.version`, return `redirect(url_for("terms"))` and record nothing (a form rendered for version A and posted after a redeploy to B must not accept B, which the user never saw; found by the post-PR review); else `record_acceptance(...)` and return `redirect(url_for("index"))`
 (the `/chat` endpoint is named `"index"`). `app.py`:
 
 ```python
 def terms_accept(self):
-    return accept_response(session, self.terms_settings)
+    return accept_response(session, self.terms_settings, request.form.get("version"))
 ```
 
 registered in `__init__` directly after `/terms`:
@@ -147,7 +147,7 @@ registered in `__init__` directly after `/terms`:
 
 `terms_gate.terms_page_context(session, settings)` returns exactly these keys:
 `terms_disclaimer` (`settings.disclaimer`), `terms_contact` (`settings.contact`),
-`terms_show_accept_form` (`settings.require_acceptance and not has_accepted(...)`). The
+`terms_version` (`settings.version`), `terms_show_accept_form` (`settings.require_acceptance and not has_accepted(...)`). The
 `terms` handler becomes
 `return render_template("terms.html", **terms_page_context(session, self.terms_settings))`.
 
@@ -156,14 +156,15 @@ registered in `__init__` directly after `/terms`:
 - After `<h1>`, `{% if terms_disclaimer %}` a section `<h3>Disclaimer</h3><p>{{ terms_disclaimer }}</p>` `{% endif %}`.
 - Section 6: `please contact us at {{ terms_contact or "archi@mit.edu" }}.`
 - At the end, before `</body>`, `{% if terms_show_accept_form %}` a
-  `<form method="post" action="/terms/accept">`, the disclaimer again above the button when
+  `<form method="post" action="/terms/accept">` with a hidden field
+  `<input type="hidden" name="version" value="{{ terms_version }}">`, the disclaimer again above the button when
   set (the issue: "shown on /terms and above the accept button"), and
   `<button type="submit">I accept the terms</button>` `{% endif %}`. The literal action
   matches `login.html:39` (`action="/login"`).
 - No `|safe`. Flask autoescapes `.html` templates, so `<script>` in a value renders as
   `&lt;script&gt;`.
 
-With no `terms` block the context is `None`, `None`, `False`: the page shows no disclaimer
+With no `terms` block the context is `None`, `None`, `None`, `False`: the page shows no disclaimer
 section and no form, and section 6 still says `archi@mit.edu`.
 
 ### D6. Base-config render

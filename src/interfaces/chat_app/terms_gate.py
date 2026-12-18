@@ -106,14 +106,22 @@ def terms_page_context(session, settings: TermsSettings) -> dict:
     return {
         "terms_disclaimer": settings.disclaimer,
         "terms_contact": settings.contact,
+        "terms_version": settings.version,
         "terms_show_accept_form": settings.require_acceptance
         and not has_accepted(session, settings),
     }
 
 
-def accept_response(session, settings: TermsSettings):
+def accept_response(session, settings: TermsSettings, submitted_version=None):
+    """Record acceptance of the version that the posted form was rendered for.
+
+    A form rendered for an earlier version (or a post with no version) sends the
+    caller back to /terms, so that nobody accepts a version they never saw.
+    """
     if not settings.require_acceptance:
         abort(404)
+    if submitted_version != settings.version:
+        return redirect(url_for("terms"))
     record_acceptance(session, settings)
     return redirect(url_for("index"))
 

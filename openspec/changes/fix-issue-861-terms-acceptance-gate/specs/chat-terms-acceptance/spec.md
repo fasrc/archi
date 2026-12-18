@@ -53,14 +53,20 @@ The gate MUST apply to `/chat`, `/api/get_chat_response` and `/api/get_chat_resp
 
 ### Requirement: `POST /terms/accept` SHALL record acceptance of the current terms version in the session when the gate is on
 
-The route MUST be registered behind `require_auth` for the POST method only. With the gate on, it MUST set `session["terms_accepted_version"]` to the configured `terms.version` and return a 302 to `/chat`; the next request to a gated route MUST then pass the gate. With the gate off, it MUST return 404.
+The route MUST be registered behind `require_auth` for the POST method only. The accept form MUST carry the `terms.version` that the page was rendered for, in a field named `version`. With the gate on and a posted `version` equal to the configured `terms.version`, it MUST set `session["terms_accepted_version"]` to that version and return a 302 to `/chat`; the next request to a gated route MUST then pass the gate. With the gate on and a posted `version` that is missing or different, it MUST NOT write the session and MUST return a 302 to `/terms`. With the gate off, it MUST return 404.
 
 #### Scenario: Accept, then chat
 
-- **WHEN** the gate is on with version `"2026-12"` and the signed-in user posts to `/terms/accept`
+- **WHEN** the gate is on with version `"2026-12"` and the signed-in user posts `version` `"2026-12"` to `/terms/accept`
 - **THEN** the response is a 302 whose `Location` ends with `/chat`
 - **AND** the session holds `terms_accepted_version` `"2026-12"`
 - **AND** the next `GET /chat` returns 200
+
+#### Scenario: A form rendered for an earlier version does not accept
+
+- **WHEN** the gate is on with version `"2026-12"` and the signed-in user posts `version` `"2026-11"`, or no `version`, to `/terms/accept`
+- **THEN** the response is a 302 whose `Location` ends with `/terms`
+- **AND** the session holds no `terms_accepted_version`
 
 ### Requirement: The terms page SHALL show the configured disclaimer and contact escaped, and an accept form only to a caller who still has to accept
 

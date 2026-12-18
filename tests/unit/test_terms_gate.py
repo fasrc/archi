@@ -546,24 +546,24 @@ class TestAcceptRoute:
 
     def test_accept_redirects_to_chat_when_enabled(self):
         client = self._make_client(_ENABLED)
-        resp = client.post("/terms/accept")
+        resp = client.post("/terms/accept", data={"version": "2026-12"})
         assert resp.status_code == 302
         assert resp.headers["Location"].endswith("/chat")
 
     def test_accept_sets_session_version(self):
         client = self._make_client(_ENABLED)
-        client.post("/terms/accept")
+        client.post("/terms/accept", data={"version": "2026-12"})
         with client.session_transaction() as sess:
             assert sess[ACCEPTED_VERSION_KEY] == "2026-12"
 
     def test_accept_then_chat_is_200(self):
         client = self._make_client(_ENABLED)
-        client.post("/terms/accept")
+        client.post("/terms/accept", data={"version": "2026-12"})
         assert client.get("/chat").status_code == 200
 
     def test_accept_terms_page_no_form_after_accept(self):
         client = self._make_client(_ENABLED)
-        client.post("/terms/accept")
+        client.post("/terms/accept", data={"version": "2026-12"})
         body = client.get("/terms").data.decode()
         assert "/terms/accept" not in body
 
@@ -577,6 +577,23 @@ class TestAcceptRoute:
         client.post("/terms/accept")
         with client.session_transaction() as sess:
             assert ACCEPTED_VERSION_KEY not in sess
+
+    @pytest.mark.parametrize("data", [{"version": "2026-11"}, {}])
+    def test_a_stale_or_missing_version_records_nothing(self, data):
+        # A form rendered for version A and posted after a redeploy to B must
+        # not record acceptance of B, which the user never saw.
+        client = self._make_client(_ENABLED)
+        resp = client.post("/terms/accept", data=data)
+        assert resp.status_code == 302
+        assert resp.headers["Location"].endswith("/terms")
+        with client.session_transaction() as sess:
+            assert ACCEPTED_VERSION_KEY not in sess
+        assert client.get("/chat").status_code == 302
+
+    def test_accept_form_carries_the_rendered_version(self):
+        client = self._make_client(_ENABLED)
+        body = client.get("/terms").data.decode()
+        assert 'name="version" value="2026-12"' in body
 
 
 class TestTermsPageContent:
@@ -654,6 +671,7 @@ class TestTermsPageContext:
         assert set(ctx.keys()) == {
             "terms_disclaimer",
             "terms_contact",
+            "terms_version",
             "terms_show_accept_form",
         }
 
