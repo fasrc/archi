@@ -90,17 +90,26 @@ def deployment_secret_values(deployment_dir: Path) -> Tuple[str, ...]:
     """
     deployment_dir = Path(deployment_dir)
     values = []
+    # On Python 3.11 the is_file() and is_dir() checks can raise
+    # PermissionError too, so each check stays inside its guarded block.
     env_file = deployment_dir / ".env"
-    if env_file.is_file():
-        try:
+    try:
+        if env_file.is_file():
             values.extend(dotenv_values(env_file).values())
-        except (OSError, UnicodeDecodeError) as exc:
-            logger.warning(
-                f"Could not read {env_file} to mask its values: {type(exc).__name__}"
-            )
+    except (OSError, UnicodeDecodeError) as exc:
+        logger.warning(
+            f"Could not read {env_file} to mask its values: {type(exc).__name__}"
+        )
     secrets_dir = deployment_dir / "secrets"
-    if secrets_dir.is_dir():
-        for secret_file in sorted(secrets_dir.glob("*.txt")):
+    try:
+        secret_files = sorted(secrets_dir.glob("*.txt")) if secrets_dir.is_dir() else []
+    except OSError as exc:
+        logger.warning(
+            f"Could not list {secrets_dir} to mask its values: {type(exc).__name__}"
+        )
+        secret_files = []
+    for secret_file in secret_files:
+        try:
             # A read of a named pipe or a device can block, so read regular files only.
             if not secret_file.is_file():
                 logger.warning(
@@ -108,11 +117,10 @@ def deployment_secret_values(deployment_dir: Path) -> Tuple[str, ...]:
                     "not a regular file"
                 )
                 continue
-            try:
-                values.append(secret_file.read_text(encoding="utf-8"))
-            except (OSError, UnicodeDecodeError) as exc:
-                logger.warning(
-                    f"Could not read {secret_file} to mask its value: "
-                    f"{type(exc).__name__}"
-                )
+            values.append(secret_file.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError) as exc:
+            logger.warning(
+                f"Could not read {secret_file} to mask its value: "
+                f"{type(exc).__name__}"
+            )
     return secret_values_to_mask(values)

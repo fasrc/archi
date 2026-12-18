@@ -11,6 +11,7 @@ import os
 import shlex
 import sys
 import threading
+from pathlib import Path
 
 import pytest
 
@@ -145,3 +146,65 @@ def test_a_named_pipe_in_secrets_is_skipped_without_blocking(tmp_path, caplog):
     assert result["values"] == (FAKE_TOKEN,)
     warnings = [record.getMessage() for record in caplog.records]
     assert any("stale.txt" in m for m in warnings), warnings
+
+
+def _raise_on(monkeypatch, method, name):
+    """Make ``Path.<method>`` raise PermissionError for the path called ``name``."""
+    original = getattr(Path, method)
+
+    def _patched(self, *args, **kwargs):
+        if self.name == name:
+            raise PermissionError(13, "Permission denied", str(self))
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, method, _patched)
+
+
+def _deployment_with_env_and_secret(tmp_path):
+    deployment_dir = tmp_path / "archi-smoke"
+    (deployment_dir / "secrets").mkdir(parents=True)
+    (deployment_dir / ".env").write_text(f"OPENAI_API_KEY={FAKE_KEY}\n")
+    (deployment_dir / "secrets" / "git_token.txt").write_text(FAKE_TOKEN)
+    return deployment_dir
+
+
+def test_a_secret_entry_whose_stat_fails_is_skipped_with_a_warning(
+    tmp_path, monkeypatch, caplog
+):
+    # On Python 3.11, Path.is_file() raises PermissionError, for example for a
+    # symlink into a directory that the user cannot search.
+    deployment_dir = _deployment_with_env_and_secret(tmp_path)
+    (deployment_dir / "secrets" / "stale.txt").write_text("stale-value-0123456")
+    _raise_on(monkeypatch, "is_file", "stale.txt")
+    caplog.set_level(logging.WARNING, logger=REDACTION_LOGGER)
+
+    assert set(deployment_secret_values(deployment_dir)) == {FAKE_KEY, FAKE_TOKEN}
+
+    warnings = [record.getMessage() for record in caplog.records]
+    assert any("stale.txt" in m and "PermissionError" in m for m in warnings)
+
+
+def test_an_env_file_whose_stat_fails_is_skipped_with_a_warning(
+    tmp_path, monkeypatch, caplog
+):
+    deployment_dir = _deployment_with_env_and_secret(tmp_path)
+    _raise_on(monkeypatch, "is_file", ".env")
+    caplog.set_level(logging.WARNING, logger=REDACTION_LOGGER)
+
+    assert deployment_secret_values(deployment_dir) == (FAKE_TOKEN,)
+
+    warnings = [record.getMessage() for record in caplog.records]
+    assert any(".env" in m and "PermissionError" in m for m in warnings)
+
+
+def test_a_secrets_directory_whose_stat_fails_is_skipped_with_a_warning(
+    tmp_path, monkeypatch, caplog
+):
+    deployment_dir = _deployment_with_env_and_secret(tmp_path)
+    _raise_on(monkeypatch, "is_dir", "secrets")
+    caplog.set_level(logging.WARNING, logger=REDACTION_LOGGER)
+
+    assert deployment_secret_values(deployment_dir) == (FAKE_KEY,)
+
+    warnings = [record.getMessage() for record in caplog.records]
+    assert any("secrets" in m and "PermissionError" in m for m in warnings)
