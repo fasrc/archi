@@ -49,7 +49,7 @@
 
 ## 1. Settings and acceptance (`terms_gate.py`)
 
-- [ ] 1.1 Red then green in one task. In the new `tests/unit/test_terms_gate.py`, write tests
+- [x] 1.1 Red then green in one task. In the new `tests/unit/test_terms_gate.py`, write tests
       for design D1 and D2, and run them to see them fail (the module does not exist yet):
       - `test_absent_block_is_disabled`: `from_chat_app_config({})`, `({"terms": None})` and
         `(None)` each give `TermsSettings()` with `require_acceptance is False`, and
