@@ -176,7 +176,7 @@ order. The rules of section 0 apply. These tasks also add one new test file,
       and this `tasks.md`, and commit through the hook. Put the red and green totals in the
       commit body. Message first line: `fix(cli): mask overlapping secret values as one span (#862)`.
 
-- [ ] 4.2 Docs for findings A2 and A3, in ONE commit.
+- [x] 4.2 Docs for findings A2 and A3, in ONE commit.
       - **A2:** the note in `docs/docs/cli_reference.md` says "Each container receives the full
         `.env` file". The `grafana` service has no `env_file`
         (`src/cli/templates/base-compose.yaml:336-372`).
