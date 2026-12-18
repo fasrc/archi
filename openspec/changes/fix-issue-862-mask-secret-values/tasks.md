@@ -136,6 +136,98 @@
          -q '.closingIssuesReferences[].number'` prints `862`. If it does not, fix the body
          with `gh pr edit` and check again.
 
+## 4. Post-PR review fixes (added by the nightly wrap-up, 2026-12-18)
+
+A find-and-verify pass ran over the PR diff at `04dd695e` (3 reviewers, 2 refuters for each
+reviewer). Both refuters upheld findings C1, A1, A2 and A3. Tasks 4.1-4.3 fix them, in this
+order. The rules of section 0 apply. These tasks also add one new test file,
+`tests/unit/test_cli_redaction_review.py`. The SHA-256 sums of the two new patches are in
+"Measured for tasks 4.1-4.3" at the end of this file.
+
+- [ ] 4.1 Red then green for findings C1 and A1, in ONE commit.
+      - **C1:** `mask_secret_values` (`src/cli/utils/redaction.py:56-57`) replaces one value
+        after another. When two known values overlap in the text, the first replacement breaks
+        the match of the second, and part of a value stays in the output. With the values
+        `sk-test-FAKE-AAAA` and `AAAA-FAKE-tail-0123`, the text
+        `value=sk-test-FAKE-AAAA-FAKE-tail-0123` gives `value=sk-test-FAKE-[REDACTED]`. The
+        fix finds every occurrence in the original text, merges the overlapping occurrences,
+        and replaces each merged span once.
+      - **A1:** the code logs only the exception type for a file that it cannot read, which is
+        correct. But no test uses a real `UnicodeDecodeError`, whose `repr` holds the raw file
+        content. If the warning changes to `{exc!r}`, every test still passes.
+
+      1. `git apply --check -p1 openspec/changes/fix-issue-862-mask-secret-values/patches/F-review-mask.diff`,
+         then `git apply -p1 --include='tests/*'` on the same patch (the test half only). Run
+         `tests/unit/test_cli_redaction_review.py` with `-rf`: `5 failed, 3 passed`. Each
+         failure is an `AssertionError`, in `test_two_overlapping_values_are_masked_as_one`,
+         `test_an_overlap_where_the_longer_value_comes_first_is_masked`,
+         `test_a_value_inside_the_marker_text_is_not_masked_again`, and
+         `test_a_runner_masks_overlapping_values` (`[run_streaming]` and `[run_simple]`). The
+         3 tests that pass (`test_adjacent_values_keep_one_marker_each` and the two
+         `test_an_undecodable_*` tests) pin behavior that must stay.
+      2. `git apply -p1 --exclude='tests/*'` on the same patch (the code half). Run the same
+         file: `8 passed`. Run the five new test files together
+         (`tests/unit/test_cli_redaction.py tests/unit/test_command_runner_redaction.py
+         tests/unit/test_deployment_manager_redaction.py tests/unit/test_cli_secret_masking.py
+         tests/unit/test_cli_redaction_review.py`): `61 passed`. Run the 9 existing CLI files
+         of task 1.1: `203 passed`.
+
+      Tick this box, `git add src/cli/utils/redaction.py tests/unit/test_cli_redaction_review.py`
+      and this `tasks.md`, and commit through the hook. Put the red and green totals in the
+      commit body. Message first line: `fix(cli): mask overlapping secret values as one span (#862)`.
+
+- [ ] 4.2 Docs for findings A2 and A3, in ONE commit.
+      - **A2:** the note in `docs/docs/cli_reference.md` says "Each container receives the full
+        `.env` file". The `grafana` service has no `env_file`
+        (`src/cli/templates/base-compose.yaml:336-372`).
+      - **A3:** the note does not say which values the `--force` teardown masks. The teardown
+        masks the old deployment's own `.env` and `secrets/*.txt` values
+        (`src/cli/utils/helpers.py:344-346`), not the `--env-file` values.
+
+      1. `git apply --check -p1 openspec/changes/fix-issue-862-mask-secret-values/patches/G-review-docs.diff`,
+         then `git apply -p1` on the same patch.
+      2. If `mkdocs` is installed, run `mkdocs build --config-file docs/mkdocs.yml --strict
+         --site-dir /tmp/mkdocs-862` and confirm that it prints no WARNING. If it is not
+         installed, say so in the commit body.
+
+      Tick this box, `git add docs/docs/cli_reference.md` and this `tasks.md`, and commit
+      through the hook. Message first line: `docs(cli): correct the secret-values note (#862)`.
+
+- [ ] 4.3 Publish the review fixes.
+      1. Run `git diff origin/dev --stat`. It must list only the 5 source files, the 5 new
+         test files, `docs/docs/cli_reference.md`, and the files of this change folder. Remove
+         any other file from the branch.
+      2. Tick this box, commit the tick through the hook (message
+         `chore(#862): tick the review publish task`), and confirm that `git status --porcelain`
+         prints nothing.
+      3. Push: `git push origin fix/issue-862-mask-secret-values`.
+      4. Run `gh pr view 865 --repo fasrc/archi --json body -q .body > /tmp/pr-body-862.md`
+         (outside the repository; never under `docs/`). If that file does not hold the line
+         `## Post-PR review fixes`, add one empty line and then the text between the two
+         `BODY` markers below to the end of the file. Remove the 6 spaces at the start of
+         each line of that text. Then run
+         `gh pr edit 865 --repo fasrc/archi --body-file /tmp/pr-body-862.md`. Do not change
+         the rest of the body. Do not merge.
+      5. Confirm the link: `gh pr view 865 --repo fasrc/archi --json closingIssuesReferences
+         -q '.closingIssuesReferences[].number'` prints `862`.
+
+      BODY (start)
+
+      ## Post-PR review fixes
+
+      A find-and-verify pass ran over the diff at `04dd695e` (3 reviewers, 2 refuters for each reviewer). Both refuters upheld these findings, and this PR fixes them:
+
+      - **Overlapping values.** `mask_secret_values` replaced one value after another. When two known values overlapped in the text, part of a value stayed in the output (`value=sk-test-FAKE-[REDACTED]`). The function now finds every occurrence in the original text, merges the overlapping occurrences, and replaces each merged span once. Two values side by side keep one marker each. Tests: `tests/unit/test_cli_redaction_review.py`.
+      - **Warning about an undecodable file.** The code logs only the exception type, which is correct. Two new tests use a real `UnicodeDecodeError`, whose `repr` holds the file content, so a change to `{exc!r}` now fails a test.
+      - **Docs.** The note now says that `grafana` does not receive `.env`, and that the `--force` teardown masks the old deployment's own values.
+
+      Reviewed and not changed:
+
+      - `restart` and the `--force` teardown now read the deployment's `.env` with python-dotenv. A line that dotenv cannot parse prints `python-dotenv could not parse statement starting at line N`. The warning holds a line number, not content, and `create` prints the same warning for its new `.env` on `dev`. Both refuters confirmed it; it is cosmetic.
+      - At `-v 4`, the traceback goes through `click.echo`, which removes ANSI codes when stderr is not a terminal, so the text is not always byte-identical to `traceback.print_exc()`. The refuters disagreed: one reproduced it with a fake compose that prints color codes, and the other found no real path, because compose writes to a pipe and prints no color.
+
+      BODY (end)
+
 ## Measured (no checkbox)
 
 Measured on 2026-12-18 in scratch copies of `origin/dev` `2e9f7279` (host: Python 3.11.15,
@@ -170,3 +262,28 @@ b0089dc59e8ee16c4bb26e4c25d9761fa89f47ca8e1930bc39f4c1a069da7288  D-call-sites.d
 The five patches apply in order to a fresh `git archive origin/dev`, with the test half
 first and then the code half of each, and give the final files byte for byte. On the final
 stage, 35 one-change variants (design "Test oracle") each made at least one named test fail.
+
+## Measured for tasks 4.1-4.3 (no checkbox)
+
+Measured on 2026-12-18 by the nightly wrap-up, in scratch copies of the PR head `04dd695e`
+(host: Python 3.11.15, black 24.10.0, isort 6.0.1). The two patches apply in order to a fresh
+`git archive 04dd695e`, with the test half of F first, and give the final files byte for byte.
+
+```
+09b734393e16e58060762a02f1dde3b5d3a4c388d6bdea15719820de201120f5  F-review-mask.diff
+c4f1faf5121dc8cb7aabfd0674ebbef9331ff121e00d19a0ff43838fddc99cb5  G-review-docs.diff
+```
+
+| Stage | Command | Result |
+|---|---|---|
+| F test half only | `test_cli_redaction_review.py` | `5 failed, 3 passed` |
+| F | `test_cli_redaction_review.py` | `8 passed` |
+| F | the five new test files | `61 passed` |
+| F | the 9 existing CLI files of task 1.1 | `203 passed` |
+| F | the 24 unit-test files that match `grep -lE "cli_main\|DeploymentManager\|CommandRunner\|deployment_manager\|command_runner\|redaction" tests/unit/*.py` | `651 passed, 1 skipped` |
+| G | `mkdocs build --strict` | exit 0, no WARNING |
+
+Six one-change variants of the F code each made at least one named test fail: an
+adjacent-span merge (`<=`), no `max()` in the merge, the old one-after-another replace, the
+`.env` warning as `{exc!r}`, the secret-file warning as `{exc!r}`, and no early return when no
+value occurs.
