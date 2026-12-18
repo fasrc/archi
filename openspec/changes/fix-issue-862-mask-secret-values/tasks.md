@@ -144,7 +144,7 @@ order. The rules of section 0 apply. These tasks also add one new test file,
 `tests/unit/test_cli_redaction_review.py`. The SHA-256 sums of the two new patches are in
 "Measured for tasks 4.1-4.3" at the end of this file.
 
-- [ ] 4.1 Red then green for findings C1 and A1, in ONE commit.
+- [x] 4.1 Red then green for findings C1 and A1, in ONE commit.
       - **C1:** `mask_secret_values` (`src/cli/utils/redaction.py:56-57`) replaces one value
         after another. When two known values overlap in the text, the first replacement breaks
         the match of the second, and part of a value stays in the output. With the values

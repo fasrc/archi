@@ -45,17 +45,39 @@ def secret_values_to_mask(values: Optional[Iterable[str]]) -> Tuple[str, ...]:
 def mask_secret_values(text: str, values: Optional[Iterable[str]]) -> str:
     """Replace each secret value in ``text`` with ``[REDACTED]``.
 
-    The longest value is replaced first, so a value that contains a shorter
-    value is masked as a whole. Empty values, values that are not strings, and
-    values shorter than 8 characters (after surrounding whitespace is removed)
-    are not masked. With no value to mask, or with an empty ``text``, the text
-    comes back unchanged.
+    Every occurrence of every value is found in the original ``text`` first.
+    Occurrences that overlap, or that lie inside each other, become one
+    ``[REDACTED]``, so no part of any value stays in the text. Two occurrences
+    side by side keep one marker each. Empty values, values that are not
+    strings, and values shorter than 8 characters (after surrounding whitespace
+    is removed) are not masked. With no value to mask, or with an empty
+    ``text``, the text comes back unchanged.
     """
     if not text:
         return text
+    spans = []
     for value in secret_values_to_mask(values):
-        text = text.replace(value, REDACTED)
-    return text
+        start = text.find(value)
+        while start != -1:
+            spans.append((start, start + len(value)))
+            start = text.find(value, start + 1)
+    if not spans:
+        return text
+    spans.sort()
+    merged = [list(spans[0])]
+    for start, end in spans[1:]:
+        if start < merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], end)
+        else:
+            merged.append([start, end])
+    pieces = []
+    position = 0
+    for start, end in merged:
+        pieces.append(text[position:start])
+        pieces.append(REDACTED)
+        position = end
+    pieces.append(text[position:])
+    return "".join(pieces)
 
 
 def deployment_secret_values(deployment_dir: Path) -> Tuple[str, ...]:
