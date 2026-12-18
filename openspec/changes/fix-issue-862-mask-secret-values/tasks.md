@@ -44,7 +44,7 @@
 
 ## 1. The mask, the runners and the manager
 
-- [ ] 1.1 Red then green for three layers, in ONE commit (design D1-D4). Check the SHA-256
+- [x] 1.1 Red then green for three layers, in ONE commit (design D1-D4). Check the SHA-256
       sums of the five patches against "Measured". The patches are in
       `openspec/changes/fix-issue-862-mask-secret-values/patches/`. For each patch P in the
       order `A-redaction.diff`, `B-command-runner.diff`, `C-deployment-manager.diff`:

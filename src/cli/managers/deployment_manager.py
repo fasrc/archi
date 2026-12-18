@@ -4,9 +4,10 @@ import subprocess
 import sys
 import threading
 from pathlib import Path
-from typing import Tuple
+from typing import Iterable, Tuple
 
 from src.cli.utils.command_runner import CommandRunner
+from src.cli.utils.redaction import mask_secret_values, secret_values_to_mask
 from src.utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -24,9 +25,38 @@ class DeploymentError(Exception):
 class DeploymentManager:
     """Manages container deployment using Compose"""
 
-    def __init__(self, use_podman: bool = False):
+    def __init__(self, use_podman: bool = False, secret_values: Iterable[str] = ()):
         self.use_podman = use_podman
         self.compose_tool = "podman compose" if use_podman else "docker compose"
+        # Compose output can quote a secret value (issue #862). Each command
+        # masks these values in its log lines, in its returned text, and in
+        # every DeploymentError message and .stderr.
+        self.secret_values = secret_values_to_mask(secret_values)
+
+    def _run_streaming(self, command: str, cwd: Path) -> Tuple[str, str, int]:
+        """Run a compose command and return its output with secret values masked."""
+        stdout, stderr, exit_code = CommandRunner.run_streaming(
+            command, cwd=cwd, redact=self.secret_values
+        )
+        return (
+            self._mask(stdout),
+            self._mask(stderr),
+            exit_code,
+        )
+
+    def _mask(self, text: str) -> str:
+        return mask_secret_values(text, self.secret_values)
+
+    def _error(self, message: str, exit_code: int) -> DeploymentError:
+        """Build a DeploymentError, raised from an except block, with masked text.
+
+        With secret values set, the error also hides the exception that it is
+        raised from: an uncaught traceback (``archi restart``) prints that
+        exception's raw text first. With no values, nothing changes.
+        """
+        error = DeploymentError(self._mask(message), exit_code)
+        error.__suppress_context__ = bool(self.secret_values)
+        return error
 
     def start_deployment(self, deployment_dir: Path) -> None:
         """Start the deployment using compose"""
@@ -43,7 +73,7 @@ class DeploymentManager:
         try:
             self._validate_compose_file(compose_file)
         except Exception as e:
-            raise DeploymentError(f"Invalid compose file: {e}", 1)
+            raise self._error(f"Invalid compose file: {e}", 1)
 
         flags = os.environ.get(
             "ARCHI_COMPOSE_UP_FLAGS", "--build --force-recreate --always-recreate-deps"
@@ -51,7 +81,7 @@ class DeploymentManager:
         compose_cmd = f"{self.compose_tool} -f {compose_file} up -d {flags}"
 
         try:
-            stdout, stderr, exit_code = CommandRunner.run_streaming(
+            stdout, stderr, exit_code = self._run_streaming(
                 compose_cmd, cwd=deployment_dir
             )
 
@@ -67,7 +97,7 @@ class DeploymentManager:
             logger.warning("Deployment interrupted by user")
             raise
         except subprocess.SubprocessError as e:
-            raise DeploymentError(
+            raise self._error(
                 f"Failed to execute compose command: {e}", getattr(e, "returncode", 1)
             )
 
@@ -83,7 +113,7 @@ class DeploymentManager:
         compose_cmd = f"{self.compose_tool} -f {compose_file} down"
 
         try:
-            stdout, stderr, exit_code = CommandRunner.run_streaming(
+            stdout, stderr, exit_code = self._run_streaming(
                 compose_cmd, cwd=deployment_dir
             )
 
@@ -95,7 +125,7 @@ class DeploymentManager:
                 logger.info("Deployment stopped successfully")
 
         except subprocess.SubprocessError as e:
-            raise DeploymentError(
+            raise self._error(
                 f"Failed to stop deployment: {e}", getattr(e, "returncode", 1)
             )
 
@@ -118,7 +148,7 @@ class DeploymentManager:
         try:
             self._validate_compose_file(compose_file)
         except Exception as e:
-            raise DeploymentError(f"Invalid compose file: {e}", 1)
+            raise self._error(f"Invalid compose file: {e}", 1)
 
         flags = []
         if no_deps:
@@ -132,7 +162,7 @@ class DeploymentManager:
         compose_cmd = f"{self.compose_tool} -f {compose_file} up -d {flags_str} {service_name}".strip()
 
         try:
-            stdout, stderr, exit_code = CommandRunner.run_streaming(
+            stdout, stderr, exit_code = self._run_streaming(
                 compose_cmd, cwd=deployment_dir
             )
 
@@ -147,7 +177,7 @@ class DeploymentManager:
             logger.warning("Restart interrupted by user")
             raise
         except subprocess.SubprocessError as e:
-            raise DeploymentError(
+            raise self._error(
                 f"Failed to restart service: {e}", getattr(e, "returncode", 1)
             )
 
@@ -228,7 +258,7 @@ class DeploymentManager:
         # Get list of images
         images_cmd = f"{self.compose_tool} -f {compose_file} images -q"
         try:
-            stdout, stderr, exit_code = CommandRunner.run_streaming(
+            stdout, stderr, exit_code = self._run_streaming(
                 images_cmd, cwd=deployment_dir
             )
             if exit_code == 0 and stdout.strip():
@@ -237,7 +267,7 @@ class DeploymentManager:
                 for image_id in stdout.strip().split("\n"):
                     if image_id.strip():
                         remove_cmd = f"{tool} rmi {image_id.strip()}"
-                        CommandRunner.run_streaming(remove_cmd, cwd=deployment_dir)
+                        self._run_streaming(remove_cmd, cwd=deployment_dir)
                         logger.info(f"Removing image with id: {image_id}")
         except Exception as e:
             logger.warning(f"Could not remove images: {e}")

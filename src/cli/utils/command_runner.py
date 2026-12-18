@@ -3,8 +3,9 @@ import shlex
 import subprocess
 import threading
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import Iterable, Optional, Tuple
 
+from src.cli.utils.redaction import mask_secret_values, secret_values_to_mask
 from src.utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -14,11 +15,18 @@ class CommandRunner:
     """Centralized command execution utility"""
 
     @staticmethod
-    def run_simple(command_str: str, cwd: Path = None) -> Tuple[str, str, int]:
-        """Simple command execution - no streaming"""
+    def run_simple(
+        command_str: str, cwd: Path = None, *, redact: Iterable[str] = ()
+    ) -> Tuple[str, str, int]:
+        """Simple command execution - no streaming
+
+        Each value in ``redact`` is masked in the logged command and in the
+        returned stdout and stderr (see ``mask_secret_values``).
+        """
+        redact = secret_values_to_mask(redact)
         posix = os.name == "posix"
         command_list = shlex.split(command_str, posix=posix)
-        logger.debug(f"Executing command: {command_str}")
+        logger.debug(f"Executing command: {mask_secret_values(command_str, redact)}")
 
         process = subprocess.Popen(
             command_list,
@@ -32,15 +40,27 @@ class CommandRunner:
         exit_code = process.returncode
 
         logger.debug(f"Command completed with exit code: {exit_code}")
-        return stdout, stderr, exit_code
+        return (
+            mask_secret_values(stdout, redact),
+            mask_secret_values(stderr, redact),
+            exit_code,
+        )
 
     @staticmethod
-    def run_streaming(command_str: str, cwd: Path = None) -> Tuple[str, str, int]:
-        """Run command with real-time output streaming and proper exit code handling"""
+    def run_streaming(
+        command_str: str, cwd: Path = None, *, redact: Iterable[str] = ()
+    ) -> Tuple[str, str, int]:
+        """Run command with real-time output streaming and proper exit code handling
+
+        Each value in ``redact`` is masked in the logged command, in each logged
+        output line, and in the returned stdout and stderr (see
+        ``mask_secret_values``).
+        """
+        redact = secret_values_to_mask(redact)
         posix = os.name == "posix"
         command_list = shlex.split(command_str, posix=posix)
 
-        logger.debug(f"Executing command: {command_str}")
+        logger.debug(f"Executing command: {mask_secret_values(command_str, redact)}")
 
         process = subprocess.Popen(
             command_list,
@@ -61,7 +81,8 @@ class CommandRunner:
                     if line:
                         collector.append(line)
                         # Print with prefix for clarity
-                        logger.debug(f"{prefix}{line.rstrip()}")
+                        masked = mask_secret_values(line.rstrip(), redact)
+                        logger.debug(f"{prefix}{masked}")
                         for handler in logger.handlers:
                             handler.flush()
             except Exception as e:
@@ -99,8 +120,8 @@ class CommandRunner:
             stderr_thread.join(timeout=1.0)
             raise
 
-        stdout_text = "".join(stdout_lines)
-        stderr_text = "".join(stderr_lines)
+        stdout_text = mask_secret_values("".join(stdout_lines), redact)
+        stderr_text = mask_secret_values("".join(stderr_lines), redact)
 
         logger.debug(f"Command completed with exit code: {exit_code}")
 
