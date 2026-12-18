@@ -1,0 +1,472 @@
+diff --git a/src/cli/cli_main.py b/src/cli/cli_main.py
+index 6004094..a230a54 100644
+--- a/src/cli/cli_main.py
++++ b/src/cli/cli_main.py
+@@ -38,6 +38,7 @@ from src.cli.utils.helpers import (
+     _load_rendered_configs,
+     _validate_non_chatbot_sections,
+ )
++from src.cli.utils.redaction import deployment_secret_values, mask_secret_values
+ from src.cli.utils.service_builder import ServiceBuilder
+ from src.utils.benchmark_schema import preflight_benchmark_configs
+ from src.utils.evaluations_config import refuse_agent_config_inside_deployment
+@@ -177,6 +178,9 @@ def create(
+             "Example: archi create --name mybot --podman ..."
+         )
+ 
++    # Known secret values, masked in a failure message (issue #862). Empty until
++    # the SecretsManager below loads them.
++    secret_values = ()
+     try:
+         # Validate inputs
+         validate_services_selection(services)
+@@ -208,6 +212,7 @@ def create(
+                 # validate_secrets() handler below ever sees it.
+                 raise click.ClickException(f"{env_error}\n{_ENV_FILE_HINT}")
+             raise
++        secret_values = tuple(secrets_manager.secrets.values())
+ 
+         # Resolve enabled sources from config (no CLI source overrides).
+         # Keep links enabled by default.
+@@ -366,7 +371,9 @@ def create(
+ 
+         # Host-side seeding removed; container config-seed handles schema + ingestion before services start.
+ 
+-        deployment_manager = DeploymentManager(compose_config.use_podman)
++        deployment_manager = DeploymentManager(
++            compose_config.use_podman, secret_values=secret_values
++        )
+         deployment_manager.start_deployment(base_dir)
+ 
+         # Log success
+@@ -391,10 +398,14 @@ def create(
+         # before teardown is the contract, a refusal that exits 0 would tell a
+         # calling script the replacement succeeded (fasrc/archi#287).
+         if verbosity >= 4:
+-            traceback.print_exc()
++            click.echo(
++                mask_secret_values(traceback.format_exc(), secret_values),
++                err=True,
++                nl=False,
++            )
+         if isinstance(e, click.ClickException):
+             raise
+-        raise click.ClickException(str(e))
++        raise click.ClickException(mask_secret_values(str(e), secret_values))
+ 
+ 
+ @click.command()
+@@ -688,7 +699,13 @@ def restart(
+                 f"Warning: could not update source code before rebuild: {e}", err=True
+             )
+ 
+-    deployment_manager = DeploymentManager(use_podman=podman)
++    # Compose reads the deployment's own .env and secrets/ files, so those are
++    # the values to mask (issue #862). A restart without --env-file builds no
++    # SecretsManager that holds them.
++    deployment_manager = DeploymentManager(
++        use_podman=podman,
++        secret_values=deployment_secret_values(deployment_dir),
++    )
+     deployment_manager.restart_service(
+         deployment_dir=deployment_dir,
+         service_name=service,
+@@ -850,6 +867,9 @@ def evaluate(
+ 
+     gpu = other_flags.get("gpu-ids") != None
+ 
++    # Known secret values, masked in a failure message (issue #862). Empty until
++    # the SecretsManager below loads them.
++    secret_values = ()
+     try:
+         base_dir = Path(ARCHI_DIR) / f"archi-{name}"
+ 
+@@ -888,6 +908,7 @@ def evaluate(
+         handle_existing_deployment(base_dir, name, force)
+ 
+         secrets_manager = SecretsManager(env_file, config_manager)
++        secret_values = tuple(secrets_manager.secrets.values())
+ 
+         # Services for benchmarking: PostgreSQL is required
+         enabled_services = ["postgres", "benchmarking"]
+@@ -979,7 +1000,9 @@ def evaluate(
+             **other_flags,
+         )
+ 
+-        deployment_manager = DeploymentManager(compose_config.use_podman)
++        deployment_manager = DeploymentManager(
++            compose_config.use_podman, secret_values=secret_values
++        )
+         deployment_manager.start_deployment(base_dir)
+     except Exception as e:
+         # Always surface a failing exit status. Previously verbosity >= 4 printed
+@@ -987,8 +1010,16 @@ def evaluate(
+         # silently swallowing the fail-fast bank preflight at -v 4. Print the
+         # traceback for debugging, then still fail.
+         if verbosity >= 4:
+-            traceback.print_exc()
+-        raise click.ClickException(f"Failed due to the following exception: {e}")
++            click.echo(
++                mask_secret_values(traceback.format_exc(), secret_values),
++                err=True,
++                nl=False,
++            )
++        raise click.ClickException(
++            mask_secret_values(
++                f"Failed due to the following exception: {e}", secret_values
++            )
++        )
+ 
+ 
+ @click.command()
+diff --git a/src/cli/utils/helpers.py b/src/cli/utils/helpers.py
+index e41b602..a4b5d6c 100644
+--- a/src/cli/utils/helpers.py
++++ b/src/cli/utils/helpers.py
+@@ -337,8 +337,13 @@ def remove_existing_deployment(
+ 
+     logger.info(f"Removing existing deployment at {base_dir}")
+     from src.cli.managers.deployment_manager import DeploymentManager
++    from src.cli.utils.redaction import deployment_secret_values
+ 
+-    deployment_manager = DeploymentManager(use_podman)
++    # `compose down` reads the old deployment's .env, so its stderr can quote
++    # those values (issue #862). Mask them in the teardown's log lines.
++    deployment_manager = DeploymentManager(
++        use_podman, secret_values=deployment_secret_values(base_dir)
++    )
+     try:
+         deployment_manager.delete_deployment(
+             deployment_name=name,
+diff --git a/tests/unit/test_cli_secret_masking.py b/tests/unit/test_cli_secret_masking.py
+new file mode 100644
+index 0000000..e59d27c
+--- /dev/null
++++ b/tests/unit/test_cli_secret_masking.py
+@@ -0,0 +1,326 @@
++"""archi create, evaluate and restart never print a secret value from compose output (#862).
++
++`CommandRunner.run_streaming` is patched to fail with compose stderr that
++quotes a fake secret, so no test starts a container. Each create and evaluate
++test also records the `DeploymentError` that `start_deployment` raises, which
++proves that the command gave its secret values to the `DeploymentManager`
++(the message guard in `cli_main` alone would also hide the value from the
++output).
++"""
++
++import logging
++
++import pytest
++import yaml
++from click.testing import CliRunner
++
++from src.cli import cli_main
++from src.cli.managers.deployment_manager import DeploymentError, DeploymentManager
++from src.cli.managers.templates_manager import TemplateManager
++from src.cli.managers.volume_manager import VolumeManager
++from src.cli.utils.command_runner import CommandRunner
++from src.cli.utils.helpers import remove_existing_deployment
++from tests.unit.test_cli_create_dev_smoke import (
++    EXAMPLE_CONFIG,
++    REPO_ROOT,
++    archi_home,
++    benchmark_config,
++    satisfied_base_images,
++)
++
++FAKE_KEY = "sk-test-FAKE-0123456789"
++FAKE_TOKEN = "ghp-test-FAKE-token-abcdef"
++COMPOSE_STDERR = f"service chatbot: OPENAI_API_KEY={FAKE_KEY}\nError: exit 1\n"
++CREATE_ARGS = ["-n", "smoke", "--services", "chatbot", "--hostmode"]
++
++
++@pytest.fixture
++def secret_env_file(tmp_path):
++    path = tmp_path / "fake-secrets.env"
++    path.write_text(
++        f"OPENAI_API_KEY={FAKE_KEY}\n"
++        "PG_PASSWORD=test-pg-password\n"
++        "HUGGING_FACE_HUB_TOKEN=test-hf\n"
++        "GIT_USERNAME=test-git\n"
++        "GIT_TOKEN=test-git\n"
++    )
++    return path
++
++
++@pytest.fixture
++def deploy_reaches_compose(monkeypatch):
++    """Stub every host step of create and evaluate up to `compose up`.
++
++    `prepare_deployment_files` writes a minimal compose.yaml, so
++    `start_deployment` runs for real until `run_streaming`, which fails with
++    stderr that quotes FAKE_KEY. Returns the list of errors that
++    `start_deployment` raised.
++    """
++    monkeypatch.setattr(cli_main, "check_docker_available", lambda: True)
++    monkeypatch.setattr(
++        cli_main, "preflight_benchmark_configs", lambda configs: ([], [])
++    )
++    monkeypatch.setattr(TemplateManager, "preflight_render", lambda *a, **kw: None)
++    monkeypatch.setattr(VolumeManager, "stage_local_files", lambda *a, **kw: None)
++
++    def _prepare(self, plan, config_manager, secrets_manager, **options):
++        (plan.base_dir / "compose.yaml").write_text("services:\n  chatbot: {}\n")
++
++    monkeypatch.setattr(TemplateManager, "prepare_deployment_files", _prepare)
++
++    def _run_streaming(command, cwd=None, **kwargs):
++        return "", COMPOSE_STDERR, 1
++
++    monkeypatch.setattr(CommandRunner, "run_streaming", staticmethod(_run_streaming))
++
++    raised = []
++    original_start = DeploymentManager.start_deployment
++
++    def _recording_start(self, deployment_dir):
++        try:
++            return original_start(self, deployment_dir)
++        except Exception as exc:
++            raised.append(exc)
++            raise
++
++    monkeypatch.setattr(DeploymentManager, "start_deployment", _recording_start)
++    return raised
++
++
++def _assert_masked_output(result):
++    assert result.exit_code != 0, result.output
++    assert FAKE_KEY not in result.output, result.output
++    assert "[REDACTED]" in result.output, result.output
++
++
++def _assert_masked_deployment_error(raised):
++    assert len(raised) == 1, raised
++    error = raised[0]
++    assert isinstance(error, DeploymentError), repr(error)
++    assert FAKE_KEY not in str(error)
++    assert FAKE_KEY not in error.stderr
++    assert "[REDACTED]" in error.stderr
++
++
++def test_create_failed_deploy_message_hides_the_secret(
++    archi_home, secret_env_file, deploy_reaches_compose
++):
++    result = CliRunner().invoke(
++        cli_main.create,
++        CREATE_ARGS + ["-c", str(EXAMPLE_CONFIG), "-e", str(secret_env_file)],
++    )
++
++    _assert_masked_output(result)
++    _assert_masked_deployment_error(deploy_reaches_compose)
++
++
++def test_evaluate_failed_deploy_message_hides_the_secret(
++    archi_home, secret_env_file, benchmark_config, deploy_reaches_compose
++):
++    result = CliRunner().invoke(
++        cli_main.evaluate,
++        ["-n", "smoke", "-c", str(benchmark_config), "-e", str(secret_env_file)],
++    )
++
++    _assert_masked_output(result)
++    assert "Failed due to the following exception:" in result.output
++    _assert_masked_deployment_error(deploy_reaches_compose)
++
++
++@pytest.fixture
++def start_raises_with_secret(monkeypatch, deploy_reaches_compose):
++    """start_deployment raises an error that is not masked by DeploymentManager."""
++
++    def _raise(self, deployment_dir):
++        raise RuntimeError(f"unexpected failure near {FAKE_KEY}")
++
++    monkeypatch.setattr(DeploymentManager, "start_deployment", _raise)
++
++
++@pytest.mark.parametrize("verbosity", ["3", "4"])
++def test_create_masks_any_exception_text_and_its_traceback(
++    archi_home, secret_env_file, start_raises_with_secret, verbosity
++):
++    result = CliRunner().invoke(
++        cli_main.create,
++        CREATE_ARGS
++        + ["-c", str(EXAMPLE_CONFIG), "-e", str(secret_env_file), "-v", verbosity],
++    )
++
++    _assert_masked_output(result)
++    assert "unexpected failure near [REDACTED]" in result.output
++    if verbosity == "4":
++        assert "Traceback (most recent call last)" in result.output
++
++
++@pytest.mark.parametrize("verbosity", ["3", "4"])
++def test_evaluate_masks_any_exception_text_and_its_traceback(
++    archi_home, secret_env_file, benchmark_config, start_raises_with_secret, verbosity
++):
++    result = CliRunner().invoke(
++        cli_main.evaluate,
++        [
++            "-n",
++            "smoke",
++            "-c",
++            str(benchmark_config),
++            "-e",
++            str(secret_env_file),
++            "-v",
++            verbosity,
++        ],
++    )
++
++    _assert_masked_output(result)
++    assert "unexpected failure near [REDACTED]" in result.output
++    if verbosity == "4":
++        assert "Traceback (most recent call last)" in result.output
++
++
++def _write_deployment(archi_home):
++    deployment_dir = archi_home / "archi-smoke"
++    (deployment_dir / "secrets").mkdir(parents=True)
++    (deployment_dir / "compose.yaml").write_text(
++        yaml.safe_dump({"services": {"chatbot": {}, "postgres": {}}})
++    )
++    (deployment_dir / ".env").write_text(f"OPENAI_API_KEY={FAKE_KEY}\n")
++    (deployment_dir / "secrets" / "git_token.txt").write_text(FAKE_TOKEN)
++    return deployment_dir
++
++
++def test_restart_without_env_file_masks_the_deployment_secrets(archi_home, monkeypatch):
++    """The restart branch with no --config and no --env-file builds no SecretsManager.
++
++    The values come from the deployment's own .env and secrets/ files, which
++    are the files that compose reads.
++    """
++    _write_deployment(archi_home)
++    monkeypatch.setattr(cli_main, "check_docker_available", lambda: True)
++
++    def _run_streaming(command, cwd=None, **kwargs):
++        return "", f"{COMPOSE_STDERR}git token {FAKE_TOKEN}\n", 1
++
++    monkeypatch.setattr(CommandRunner, "run_streaming", staticmethod(_run_streaming))
++
++    result = CliRunner().invoke(
++        cli_main.restart, ["--name", "smoke", "--service", "chatbot", "--no-build"]
++    )
++
++    error = result.exception
++    assert isinstance(error, DeploymentError), repr(error)
++    for value in (FAKE_KEY, FAKE_TOKEN):
++        assert value not in str(error)
++        assert value not in error.stderr
++        assert value not in result.output
++    assert error.stderr.count("[REDACTED]") == 2
++
++
++def test_force_teardown_masks_the_old_deployment_secrets(
++    archi_home, monkeypatch, caplog
++):
++    """create --force and evaluate --force run `compose down` on the old deployment.
++
++    stop_deployment logs compose stderr at WARNING, which the default verbosity
++    shows. The values come from the old deployment's own .env and secrets/.
++    """
++    deployment_dir = _write_deployment(archi_home)
++
++    def _run_streaming(command, cwd=None, **kwargs):
++        return "", f"{COMPOSE_STDERR}git token {FAKE_TOKEN}\n", 1
++
++    monkeypatch.setattr(CommandRunner, "run_streaming", staticmethod(_run_streaming))
++    caplog.set_level(logging.INFO)
++
++    remove_existing_deployment(
++        deployment_dir, "smoke", force=True, dry=False, use_podman=False
++    )
++
++    messages = [record.getMessage() for record in caplog.records]
++    for value in (FAKE_KEY, FAKE_TOKEN):
++        assert not any(value in m for m in messages), messages
++    assert any("[REDACTED]" in m for m in messages), messages
++    assert not deployment_dir.exists(), "the teardown must still remove the directory"
++
++
++OLD_KEY = "sk-test-OLD-9876543210"
++
++
++@pytest.fixture
++def restart_with_config_reaches_compose(archi_home, monkeypatch):
++    """Stub the restart steps that need a matching deployed config or a runtime.
++
++    The deployment has a rendered config, and the compose stderr of a failed
++    restart quotes FAKE_KEY and FAKE_TOKEN. Returns the deployment directory.
++    """
++    deployment_dir = _write_deployment(archi_home)
++    (deployment_dir / "configs").mkdir()
++    (deployment_dir / "configs" / "smoke.yaml").write_text("name: smoke\n")
++    monkeypatch.chdir(REPO_ROOT)
++    monkeypatch.setattr(cli_main, "check_docker_available", lambda: True)
++    monkeypatch.setattr(
++        cli_main, "_validate_non_chatbot_sections", lambda *a, **kw: None
++    )
++    monkeypatch.setattr(
++        cli_main.ConfigurationManager, "validate_configs", lambda *a, **kw: None
++    )
++    monkeypatch.setattr(
++        TemplateManager, "prepare_deployment_files", lambda *a, **kw: None
++    )
++
++    def _run_streaming(command, cwd=None, **kwargs):
++        return "", f"{COMPOSE_STDERR}git token {FAKE_TOKEN}\n", 1
++
++    monkeypatch.setattr(CommandRunner, "run_streaming", staticmethod(_run_streaming))
++    return deployment_dir
++
++
++def _assert_restart_masked(result, values):
++    error = result.exception
++    assert isinstance(error, DeploymentError), (repr(error), result.output)
++    for value in values:
++        assert value not in str(error)
++        assert value not in error.stderr
++        assert value not in result.output
++    assert "[REDACTED]" in error.stderr
++
++
++def test_restart_with_config_and_env_file_masks_the_new_values(
++    restart_with_config_reaches_compose, secret_env_file
++):
++    """--config with --env-file rewrites .env before the restart (design D6).
++
++    The deployment's old .env holds OLD_KEY; the --env-file holds FAKE_KEY, the
++    value that compose quotes. The values must be read after the rewrite. The
++    rewrite also replaces secrets/git_token.txt with the --env-file's GIT_TOKEN,
++    so compose can no longer read FAKE_TOKEN and only FAKE_KEY is checked.
++    """
++    deployment_dir = restart_with_config_reaches_compose
++    (deployment_dir / ".env").write_text(f"OPENAI_API_KEY={OLD_KEY}\n")
++
++    result = CliRunner().invoke(
++        cli_main.restart,
++        [
++            "--name",
++            "smoke",
++            "--no-build",
++            "--config",
++            str(EXAMPLE_CONFIG),
++            "--env-file",
++            str(secret_env_file),
++        ],
++    )
++
++    _assert_restart_masked(result, [FAKE_KEY])
++    assert f"OPENAI_API_KEY={FAKE_KEY}" in (deployment_dir / ".env").read_text()
++
++
++def test_restart_with_config_without_env_file_masks_the_deployment_values(
++    restart_with_config_reaches_compose,
++):
++    """--config without --env-file loads the dummy env file, not the deployment's."""
++    result = CliRunner().invoke(
++        cli_main.restart,
++        ["--name", "smoke", "--no-build", "--config", str(EXAMPLE_CONFIG)],
++    )
++
++    _assert_restart_masked(result, [FAKE_KEY, FAKE_TOKEN])

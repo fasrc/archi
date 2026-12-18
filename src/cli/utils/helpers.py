@@ -337,8 +337,13 @@ def remove_existing_deployment(
 
     logger.info(f"Removing existing deployment at {base_dir}")
     from src.cli.managers.deployment_manager import DeploymentManager
+    from src.cli.utils.redaction import deployment_secret_values
 
-    deployment_manager = DeploymentManager(use_podman)
+    # `compose down` reads the old deployment's .env, so its stderr can quote
+    # those values (issue #862). Mask them in the teardown's log lines.
+    deployment_manager = DeploymentManager(
+        use_podman, secret_values=deployment_secret_values(base_dir)
+    )
     try:
         deployment_manager.delete_deployment(
             deployment_name=name,

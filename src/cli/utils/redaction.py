@@ -1,0 +1,126 @@
+"""Mask known secret values in text that the archi CLI prints or logs (issue #862).
+
+Compose output is free text, not a dict, so a filter on key names (for example
+``src.evaluation.qa.redaction.redact_agent_config``) cannot find a secret in it.
+This module replaces each known secret value wherever it occurs, which is the
+model of ``src.evaluation.qa.oracle.bounded_diagnostic``.
+"""
+
+from pathlib import Path
+from typing import Iterable, Optional, Tuple
+
+from dotenv import dotenv_values
+
+from src.utils.logging import get_logger
+
+logger = get_logger(__name__)
+
+REDACTED = "[REDACTED]"
+
+# A value shorter than this is not masked. A short value is often also a common
+# word or number in normal output (a port, "chatbot", "true"), and masking it
+# would erase that output.
+MIN_SECRET_LENGTH = 8
+
+
+def secret_values_to_mask(values: Optional[Iterable[str]]) -> Tuple[str, ...]:
+    """Return the distinct values that ``mask_secret_values`` replaces, longest first.
+
+    Surrounding whitespace is removed from each value. A value that is not a
+    string, or that is shorter than 8 characters after the strip, is dropped.
+    Each line of a multi-line value is also kept when it has 8 or more
+    characters, because output can show such a value one line at a time.
+    """
+    candidates = set()
+    for value in values or ():
+        if not isinstance(value, str):
+            continue
+        for candidate in (value, *value.splitlines()):
+            candidate = candidate.strip()
+            if len(candidate) >= MIN_SECRET_LENGTH:
+                candidates.add(candidate)
+    return tuple(sorted(candidates, key=lambda value: (-len(value), value)))
+
+
+def mask_secret_values(text: str, values: Optional[Iterable[str]]) -> str:
+    """Replace each secret value in ``text`` with ``[REDACTED]``.
+
+    Every occurrence of every value is found in the original ``text`` first.
+    Occurrences that overlap, or that lie inside each other, become one
+    ``[REDACTED]``, so no part of any value stays in the text. Two occurrences
+    side by side keep one marker each. Empty values, values that are not
+    strings, and values shorter than 8 characters (after surrounding whitespace
+    is removed) are not masked. With no value to mask, or with an empty
+    ``text``, the text comes back unchanged.
+    """
+    if not text:
+        return text
+    spans = []
+    for value in secret_values_to_mask(values):
+        start = text.find(value)
+        while start != -1:
+            spans.append((start, start + len(value)))
+            start = text.find(value, start + 1)
+    if not spans:
+        return text
+    spans.sort()
+    merged = [list(spans[0])]
+    for start, end in spans[1:]:
+        if start < merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], end)
+        else:
+            merged.append([start, end])
+    pieces = []
+    position = 0
+    for start, end in merged:
+        pieces.append(text[position:start])
+        pieces.append(REDACTED)
+        position = end
+    pieces.append(text[position:])
+    return "".join(pieces)
+
+
+def deployment_secret_values(deployment_dir: Path) -> Tuple[str, ...]:
+    """Return the secret values that the containers of a deployment receive.
+
+    Reads ``<deployment_dir>/.env`` (the file that compose loads into every
+    service) and each ``<deployment_dir>/secrets/*.txt`` file (the compose
+    secrets). A file that does not exist gives no values. A file that cannot be
+    read gives no values and a warning that names the file, never its content.
+    """
+    deployment_dir = Path(deployment_dir)
+    values = []
+    # On Python 3.11 the is_file() and is_dir() checks can raise
+    # PermissionError too, so each check stays inside its guarded block.
+    env_file = deployment_dir / ".env"
+    try:
+        if env_file.is_file():
+            values.extend(dotenv_values(env_file).values())
+    except (OSError, UnicodeDecodeError) as exc:
+        logger.warning(
+            f"Could not read {env_file} to mask its values: {type(exc).__name__}"
+        )
+    secrets_dir = deployment_dir / "secrets"
+    try:
+        secret_files = sorted(secrets_dir.glob("*.txt")) if secrets_dir.is_dir() else []
+    except OSError as exc:
+        logger.warning(
+            f"Could not list {secrets_dir} to mask its values: {type(exc).__name__}"
+        )
+        secret_files = []
+    for secret_file in secret_files:
+        try:
+            # A read of a named pipe or a device can block, so read regular files only.
+            if not secret_file.is_file():
+                logger.warning(
+                    f"Could not read {secret_file} to mask its value: "
+                    "not a regular file"
+                )
+                continue
+            values.append(secret_file.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError) as exc:
+            logger.warning(
+                f"Could not read {secret_file} to mask its value: "
+                f"{type(exc).__name__}"
+            )
+    return secret_values_to_mask(values)
