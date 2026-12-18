@@ -100,7 +100,12 @@ from src.interfaces.chat_app.similarity_threshold import (
     order_and_filter_by_similarity,
 )
 from src.interfaces.chat_app.source_visibility import is_visible
-from src.interfaces.chat_app.terms_gate import TermsSettings, terms_refusal
+from src.interfaces.chat_app.terms_gate import (
+    TermsSettings,
+    accept_response,
+    terms_page_context,
+    terms_refusal,
+)
 from src.interfaces.chat_app.utils import collapse_assistant_sequences
 from src.utils.config_access import (
     get_dynamic_config,
@@ -2928,6 +2933,12 @@ class FlaskAppWrapper(object):
         )
         self.add_endpoint("/terms", "terms", self.require_auth(self.terms))
         self.add_endpoint(
+            "/terms/accept",
+            "terms_accept",
+            self.require_auth(self.terms_accept),
+            methods=["POST"],
+        )
+        self.add_endpoint(
             "/api/like", "like", self.require_auth(self.like), methods=["POST"]
         )
         self.add_endpoint(
@@ -5024,7 +5035,12 @@ class FlaskAppWrapper(object):
         )
 
     def terms(self):
-        return render_template("terms.html")
+        return render_template(
+            "terms.html", **terms_page_context(session, self.terms_settings)
+        )
+
+    def terms_accept(self):
+        return accept_response(session, self.terms_settings)
 
     def like(self):
         self.chat.lock.acquire()

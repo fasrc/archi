@@ -7,7 +7,7 @@ Session helpers track whether the signed-in user has accepted.
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from flask import jsonify, redirect, url_for
+from flask import abort, jsonify, redirect, url_for
 
 from src.utils.rbac import is_api_request
 
@@ -100,6 +100,22 @@ def has_accepted(session, settings: TermsSettings) -> bool:
 
 def record_acceptance(session, settings: TermsSettings) -> None:
     session[ACCEPTED_VERSION_KEY] = settings.version
+
+
+def terms_page_context(session, settings: TermsSettings) -> dict:
+    return {
+        "terms_disclaimer": settings.disclaimer,
+        "terms_contact": settings.contact,
+        "terms_show_accept_form": settings.require_acceptance
+        and not has_accepted(session, settings),
+    }
+
+
+def accept_response(session, settings: TermsSettings):
+    if not settings.require_acceptance:
+        abort(404)
+    record_acceptance(session, settings)
+    return redirect(url_for("index"))
 
 
 def terms_refusal(session, settings: TermsSettings):

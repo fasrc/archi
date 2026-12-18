@@ -139,7 +139,7 @@
 
 ## 3. The accept route and the terms page
 
-- [ ] 3.1 Red then green in one task. Add to `tests/unit/test_terms_gate.py`, run, see them
+- [x] 3.1 Red then green in one task. Add to `tests/unit/test_terms_gate.py`, run, see them
       fail, then write the code (design D5):
       - In `_app`, replace the stub `/terms` with `wrapper.require_auth(wrapper.terms)` and
         register `POST /terms/accept` (endpoint `terms_accept`) as

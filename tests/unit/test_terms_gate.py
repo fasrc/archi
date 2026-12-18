@@ -214,10 +214,6 @@ def _app(wrapper):
     def login():
         return "login page", 200
 
-    @app.route("/terms")
-    def terms():
-        return "terms page", 200
-
     def chat_view():
         ran.append("chat")
         return "chat page", 200
@@ -243,6 +239,13 @@ def _app(wrapper):
         "/api/get_chat_response_stream",
         "get_chat_response_stream",
         wrapper.require_auth(wrapper.require_terms(stream_view)),
+        methods=["POST"],
+    )
+    app.add_url_rule("/terms", "terms", wrapper.require_auth(wrapper.terms))
+    app.add_url_rule(
+        "/terms/accept",
+        "terms_accept",
+        wrapper.require_auth(wrapper.terms_accept),
         methods=["POST"],
     )
     return app, ran
@@ -513,3 +516,194 @@ class TestTermsSettingsImport:
 
     def test_app_module_terms_settings_is_terms_gate_class(self):
         assert app_module.TermsSettings is terms_gate.TermsSettings
+
+
+# ── Task 3.1 — Accept route and terms page ───────────────────────────────────
+
+
+def _make_terms_client(settings, signed_in=True, session_extras=None):
+    wrapper = _wrapper(settings)
+    app, _ = _app(wrapper)
+    client = app.test_client()
+    if signed_in:
+        with client.session_transaction() as sess:
+            sess["logged_in"] = True
+            if session_extras:
+                sess.update(session_extras)
+    return client
+
+
+class TestAcceptRoute:
+    """D5: POST /terms/accept sets the session version and redirects to /chat."""
+
+    def _make_client(self, settings, signed_in=True):
+        wrapper = _wrapper(settings)
+        app, _ = _app(wrapper)
+        client = app.test_client()
+        if signed_in:
+            _login(client)
+        return client
+
+    def test_accept_redirects_to_chat_when_enabled(self):
+        client = self._make_client(_ENABLED)
+        resp = client.post("/terms/accept")
+        assert resp.status_code == 302
+        assert resp.headers["Location"].endswith("/chat")
+
+    def test_accept_sets_session_version(self):
+        client = self._make_client(_ENABLED)
+        client.post("/terms/accept")
+        with client.session_transaction() as sess:
+            assert sess[ACCEPTED_VERSION_KEY] == "2026-12"
+
+    def test_accept_then_chat_is_200(self):
+        client = self._make_client(_ENABLED)
+        client.post("/terms/accept")
+        assert client.get("/chat").status_code == 200
+
+    def test_accept_terms_page_no_form_after_accept(self):
+        client = self._make_client(_ENABLED)
+        client.post("/terms/accept")
+        body = client.get("/terms").data.decode()
+        assert "/terms/accept" not in body
+
+    def test_accept_is_404_when_gate_off(self):
+        client = self._make_client(TermsSettings())
+        resp = client.post("/terms/accept")
+        assert resp.status_code == 404
+
+    def test_accept_gate_off_no_session_key(self):
+        client = self._make_client(TermsSettings())
+        client.post("/terms/accept")
+        with client.session_transaction() as sess:
+            assert ACCEPTED_VERSION_KEY not in sess
+
+
+class TestTermsPageContent:
+    """D5: /terms renders the template with disclaimer, contact, and accept form."""
+
+    def test_no_disclaimer_no_contact_has_default_contact(self):
+        client = _make_terms_client(TermsSettings())
+        body = client.get("/terms").data.decode()
+        assert "archi@mit.edu" in body
+
+    def test_no_disclaimer_no_contact_has_section5_text(self):
+        client = _make_terms_client(TermsSettings())
+        body = client.get("/terms").data.decode()
+        assert "for informational purposes only" in body
+
+    def test_no_disclaimer_no_contact_no_form(self):
+        client = _make_terms_client(TermsSettings())
+        body = client.get("/terms").data.decode()
+        assert "/terms/accept" not in body
+        assert "<form" not in body
+
+    def test_gate_on_not_accepted_has_accept_form(self):
+        client = _make_terms_client(_ENABLED)
+        body = client.get("/terms").data.decode()
+        assert 'action="/terms/accept"' in body
+        assert 'method="post"' in body
+
+    def test_gate_on_accepted_no_form(self):
+        client = _make_terms_client(
+            _ENABLED, session_extras={ACCEPTED_VERSION_KEY: "2026-12"}
+        )
+        body = client.get("/terms").data.decode()
+        assert "/terms/accept" not in body
+
+    def test_xss_in_disclaimer_and_contact_is_escaped(self):
+        xss = "<script>alert(1)</script>"
+        settings = TermsSettings.from_chat_app_config(
+            {
+                "terms": {
+                    "require_acceptance": True,
+                    "version": "2026-12",
+                    "disclaimer": xss,
+                    "contact": xss,
+                }
+            }
+        )
+        client = _make_terms_client(settings)
+        body = client.get("/terms").data.decode()
+        assert "&lt;script&gt;alert(1)&lt;/script&gt;" in body
+        assert "<script>alert(1)</script>" not in body
+        assert "archi@mit.edu" not in body
+
+    def test_plain_disclaimer_gate_off_renders_once_no_form(self):
+        settings = TermsSettings.from_chat_app_config(
+            {
+                "terms": {
+                    "require_acceptance": False,
+                    "disclaimer": "Archi is a supplemental source of information.",
+                }
+            }
+        )
+        client = _make_terms_client(settings)
+        body = client.get("/terms").data.decode()
+        assert body.count("Archi is a supplemental source of information.") == 1
+        assert "<form" not in body
+
+
+class TestTermsPageContext:
+    """D5: terms_page_context returns exactly the expected keys."""
+
+    def test_returns_expected_keys(self):
+        from src.interfaces.chat_app.terms_gate import terms_page_context
+
+        ctx = terms_page_context({}, TermsSettings())
+        assert set(ctx.keys()) == {
+            "terms_disclaimer",
+            "terms_contact",
+            "terms_show_accept_form",
+        }
+
+
+def _methods_for_route(source, route):
+    """Return ast.unparse of the methods keyword for a route's add_endpoint call."""
+    tree = ast.parse(source)
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "add_endpoint"
+            and len(node.args) >= 1
+            and isinstance(node.args[0], ast.Constant)
+            and node.args[0].value == route
+        ):
+            for kw in node.keywords:
+                if kw.arg == "methods":
+                    return ast.unparse(kw.value)
+    return None
+
+
+class TestAstTermsAcceptRoute:
+    """D7: /terms/accept is registered with require_auth and methods=['POST']."""
+
+    _SOURCE = Path(app_module.__file__).read_text()
+
+    def test_terms_accept_handler(self):
+        assert (
+            _handler_expr_for_route(self._SOURCE, "/terms/accept")
+            == "self.require_auth(self.terms_accept)"
+        )
+
+    def test_terms_accept_methods_post(self):
+        assert _methods_for_route(self._SOURCE, "/terms/accept") == "['POST']"
+
+    def test_wrong_handler_is_caught(self):
+        source = 'self.add_endpoint("/terms/accept", "terms_accept", self.terms_accept, methods=["POST"])'
+        assert (
+            _handler_expr_for_route(source, "/terms/accept")
+            != "self.require_auth(self.terms_accept)"
+        )
+
+
+class TestNoSafeFilterInTermsHtml:
+    """terms.html must not use |safe (autoescape does the escaping)."""
+
+    def test_no_safe_filter(self):
+        html = (
+            Path(app_module.__file__).parent / "templates" / "terms.html"
+        ).read_text()
+        assert "|safe" not in html
+        assert "| safe" not in html
