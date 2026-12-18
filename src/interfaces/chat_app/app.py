@@ -100,6 +100,7 @@ from src.interfaces.chat_app.similarity_threshold import (
     order_and_filter_by_similarity,
 )
 from src.interfaces.chat_app.source_visibility import is_visible
+from src.interfaces.chat_app.terms_gate import TermsSettings, terms_refusal
 from src.interfaces.chat_app.utils import collapse_assistant_sequences
 from src.utils.config_access import (
     get_dynamic_config,
@@ -2779,6 +2780,7 @@ class FlaskAppWrapper(object):
         self.global_config = self.config["global"]
         self.services_config = self.config["services"]
         self.chat_app_config = self.config["services"]["chat_app"]
+        self.terms_settings = TermsSettings.from_chat_app_config(self.chat_app_config)
         self.data_path = self.global_config["DATA_PATH"]
         self.salt = read_secret("UPLOADER_SALT")
         secret_key = read_secret("FLASK_UPLOADER_APP_SECRET_KEY")
@@ -2909,17 +2911,19 @@ class FlaskAppWrapper(object):
         )
 
         # Protected endpoints (require auth when enabled)
-        self.add_endpoint("/chat", "index", self.require_auth(self.index))
+        self.add_endpoint(
+            "/chat", "index", self.require_auth(self.require_terms(self.index))
+        )
         self.add_endpoint(
             "/api/get_chat_response",
             "get_chat_response",
-            self.require_auth(self.get_chat_response),
+            self.require_auth(self.require_terms(self.get_chat_response)),
             methods=["POST"],
         )
         self.add_endpoint(
             "/api/get_chat_response_stream",
             "get_chat_response_stream",
-            self.require_auth(self.get_chat_response_stream),
+            self.require_auth(self.require_terms(self.get_chat_response_stream)),
             methods=["POST"],
         )
         self.add_endpoint("/terms", "terms", self.require_auth(self.terms))
@@ -3614,6 +3618,18 @@ class FlaskAppWrapper(object):
                 else:
                     return redirect(url_for("login"))
 
+            return f(*args, **kwargs)
+
+        return decorated_function
+
+    def require_terms(self, f):
+        """Refuse a chat route until the caller accepts the current terms (#861)."""
+
+        @wraps(f)
+        def decorated_function(*args, **kwargs):
+            refusal = terms_refusal(session, self.terms_settings)
+            if refusal is not None:
+                return refusal
             return f(*args, **kwargs)
 
         return decorated_function

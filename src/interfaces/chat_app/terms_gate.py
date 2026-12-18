@@ -7,6 +7,10 @@ Session helpers track whether the signed-in user has accepted.
 from collections.abc import Mapping
 from dataclasses import dataclass
 
+from flask import jsonify, redirect, url_for
+
+from src.utils.rbac import is_api_request
+
 ACCEPTED_VERSION_KEY = "terms_accepted_version"
 
 
@@ -96,3 +100,20 @@ def has_accepted(session, settings: TermsSettings) -> bool:
 
 def record_acceptance(session, settings: TermsSettings) -> None:
     session[ACCEPTED_VERSION_KEY] = settings.version
+
+
+def terms_refusal(session, settings: TermsSettings):
+    """Return a refusal response if the caller has not accepted the terms, else None."""
+    if has_accepted(session, settings):
+        return None
+    if is_api_request():
+        return (
+            jsonify(
+                {
+                    "error": "TermsNotAccepted",
+                    "message": "Accept the terms at /terms before you chat",
+                }
+            ),
+            403,
+        )
+    return redirect(url_for("terms"))

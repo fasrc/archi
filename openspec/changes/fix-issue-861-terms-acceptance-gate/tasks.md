@@ -85,7 +85,7 @@
 
 ## 2. The gate on the three chat routes
 
-- [ ] 2.1 Red then green in one task. Add to `tests/unit/test_terms_gate.py`, run, see them
+- [x] 2.1 Red then green in one task. Add to `tests/unit/test_terms_gate.py`, run, see them
       fail, then write the code (design D3, D4, D7):
       - A `_wrapper(settings, auth_enabled=True)` helper (`object.__new__(FlaskAppWrapper)`,
         `auth_enabled`, `sso_enabled = False`, `terms_settings = settings`) and an `_app`

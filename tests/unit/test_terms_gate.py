@@ -1,12 +1,19 @@
 """Tests for the terms acceptance gate (issue #861).
 
 Task 1.1: TermsSettings validation (D1) and session acceptance (D2).
+Task 2.1: Gate on the three chat routes (D3, D4, D7).
 """
 
+import ast
 import re
+from pathlib import Path
 
 import pytest
+from flask import Flask
 
+import src.interfaces.chat_app.app as app_module
+import src.interfaces.chat_app.terms_gate as terms_gate
+from src.interfaces.chat_app.app import FlaskAppWrapper
 from src.interfaces.chat_app.terms_gate import (
     ACCEPTED_VERSION_KEY,
     TermsSettings,
@@ -185,3 +192,324 @@ class TestSessionAcceptance:
         session = {ACCEPTED_VERSION_KEY: "A"}
 
         assert has_accepted(session, settings) is False
+
+
+# ── Task 2.1 — Gate on the three chat routes ─────────────────────────────────
+
+
+def _wrapper(settings, auth_enabled=True):
+    wrapper = object.__new__(FlaskAppWrapper)
+    wrapper.auth_enabled = auth_enabled
+    wrapper.sso_enabled = False
+    wrapper.terms_settings = settings
+    return wrapper
+
+
+def _app(wrapper):
+    app = Flask(app_module.__name__)
+    app.secret_key = "test-secret"
+    ran = []
+
+    @app.route("/login")
+    def login():
+        return "login page", 200
+
+    @app.route("/terms")
+    def terms():
+        return "terms page", 200
+
+    def chat_view():
+        ran.append("chat")
+        return "chat page", 200
+
+    def api_view():
+        ran.append("api")
+        return "ok", 200
+
+    def stream_view():
+        ran.append("stream")
+        return "ok", 200
+
+    app.add_url_rule(
+        "/chat", "index", wrapper.require_auth(wrapper.require_terms(chat_view))
+    )
+    app.add_url_rule(
+        "/api/get_chat_response",
+        "get_chat_response",
+        wrapper.require_auth(wrapper.require_terms(api_view)),
+        methods=["POST"],
+    )
+    app.add_url_rule(
+        "/api/get_chat_response_stream",
+        "get_chat_response_stream",
+        wrapper.require_auth(wrapper.require_terms(stream_view)),
+        methods=["POST"],
+    )
+    return app, ran
+
+
+def _login(client):
+    with client.session_transaction() as sess:
+        sess["logged_in"] = True
+
+
+_ENABLED = TermsSettings.from_chat_app_config(
+    {"terms": {"require_acceptance": True, "version": "2026-12"}}
+)
+
+
+class TestGateOff:
+    """Gate disabled (TermsSettings()) — chat routes pass through."""
+
+    def setup_method(self):
+        wrapper = _wrapper(TermsSettings())
+        app, self.ran = _app(wrapper)
+        self.client = app.test_client()
+        _login(self.client)
+
+    def test_chat_is_200(self):
+        assert self.client.get("/chat").status_code == 200
+
+    def test_api_chat_response_is_200(self):
+        assert self.client.post("/api/get_chat_response", json={}).status_code == 200
+
+    def test_api_chat_response_stream_is_200(self):
+        assert (
+            self.client.post("/api/get_chat_response_stream", json={}).status_code
+            == 200
+        )
+
+    def test_api_chat_response_never_403(self):
+        assert self.client.post("/api/get_chat_response", json={}).status_code != 403
+
+    def test_api_chat_response_stream_never_403(self):
+        assert (
+            self.client.post("/api/get_chat_response_stream", json={}).status_code
+            != 403
+        )
+
+
+class TestGateOnNotAccepted:
+    """Gate enabled, signed in, terms not accepted."""
+
+    def setup_method(self):
+        wrapper = _wrapper(_ENABLED)
+        app, self.ran = _app(wrapper)
+        self.client = app.test_client()
+        _login(self.client)
+
+    def test_chat_redirects_to_terms(self):
+        resp = self.client.get("/chat")
+        assert resp.status_code == 302
+        assert resp.headers["Location"].endswith("/terms")
+
+    def test_api_chat_response_is_403(self):
+        resp = self.client.post("/api/get_chat_response", json={})
+        assert resp.status_code == 403
+        assert resp.get_json() == {
+            "error": "TermsNotAccepted",
+            "message": "Accept the terms at /terms before you chat",
+        }
+
+    def test_api_chat_response_stream_is_403(self):
+        resp = self.client.post("/api/get_chat_response_stream", json={})
+        assert resp.status_code == 403
+        assert resp.get_json() == {
+            "error": "TermsNotAccepted",
+            "message": "Accept the terms at /terms before you chat",
+        }
+
+    def test_chat_response_view_did_not_run(self):
+        self.client.post("/api/get_chat_response", json={})
+        assert "api" not in self.ran
+
+    def test_chat_response_stream_view_did_not_run(self):
+        self.client.post("/api/get_chat_response_stream", json={})
+        assert "stream" not in self.ran
+
+
+class TestGateOnSignedOut:
+    """Gate enabled, auth on, signed out — require_auth wins before require_terms."""
+
+    def setup_method(self):
+        wrapper = _wrapper(_ENABLED, auth_enabled=True)
+        app, self.ran = _app(wrapper)
+        self.client = app.test_client()
+
+    def test_chat_redirects_to_login(self):
+        resp = self.client.get("/chat")
+        assert resp.status_code == 302
+        assert resp.headers["Location"].endswith("/login")
+
+    def test_api_chat_response_is_401_not_403(self):
+        resp = self.client.post("/api/get_chat_response", json={})
+        assert resp.status_code == 401
+
+
+class TestGateOnAccepted:
+    """Gate enabled — session acceptance state determines access."""
+
+    def _client_with_session_version(self, session_version):
+        wrapper = _wrapper(_ENABLED)
+        app, ran = _app(wrapper)
+        client = app.test_client()
+        with client.session_transaction() as sess:
+            sess["logged_in"] = True
+            sess[ACCEPTED_VERSION_KEY] = session_version
+        return client
+
+    def test_chat_is_200_when_accepted(self):
+        assert (
+            self._client_with_session_version("2026-12").get("/chat").status_code == 200
+        )
+
+    def test_chat_redirects_when_version_stale(self):
+        resp = self._client_with_session_version("A").get("/chat")
+        assert resp.status_code == 302
+        assert resp.headers["Location"].endswith("/terms")
+
+
+class TestGateOnAuthOff:
+    """Gate on, auth disabled: gate is independent of auth."""
+
+    def test_chat_redirects_to_terms_when_auth_off(self):
+        wrapper = _wrapper(_ENABLED, auth_enabled=False)
+        app, ran = _app(wrapper)
+        client = app.test_client()
+        resp = client.get("/chat")
+        assert resp.status_code == 302
+        assert resp.headers["Location"].endswith("/terms")
+
+
+# ── AST helpers ───────────────────────────────────────────────────────────────
+
+
+def _handler_expr_for_route(source, route):
+    """Return ast.unparse of the handler argument for a route's add_endpoint call."""
+    tree = ast.parse(source)
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "add_endpoint"
+            and len(node.args) >= 3
+            and isinstance(node.args[0], ast.Constant)
+            and node.args[0].value == route
+        ):
+            return ast.unparse(node.args[2])
+    return None
+
+
+def _assert_chat_handler_wrapped(source):
+    actual = _handler_expr_for_route(source, "/chat")
+    assert actual == "self.require_auth(self.require_terms(self.index))"
+
+
+def _init_line_numbers(source):
+    """Return (chat_app_config_line, terms_settings_line, first_add_endpoint_line) for FlaskAppWrapper.__init__."""
+    tree = ast.parse(source)
+    for cls_node in ast.walk(tree):
+        if not (
+            isinstance(cls_node, ast.ClassDef) and cls_node.name == "FlaskAppWrapper"
+        ):
+            continue
+        for func_node in cls_node.body:
+            if not (
+                isinstance(func_node, ast.FunctionDef) and func_node.name == "__init__"
+            ):
+                continue
+            chat_app_line = None
+            terms_settings_line = None
+            first_add_endpoint_line = None
+            for node in ast.walk(func_node):
+                if isinstance(node, ast.Assign):
+                    for target in node.targets:
+                        if (
+                            isinstance(target, ast.Attribute)
+                            and target.attr == "chat_app_config"
+                        ):
+                            chat_app_line = node.lineno
+                        if (
+                            isinstance(target, ast.Attribute)
+                            and target.attr == "terms_settings"
+                        ):
+                            if "TermsSettings.from_chat_app_config" in ast.unparse(
+                                node.value
+                            ):
+                                terms_settings_line = node.lineno
+                if (
+                    isinstance(node, ast.Expr)
+                    and isinstance(node.value, ast.Call)
+                    and isinstance(node.value.func, ast.Attribute)
+                    and node.value.func.attr == "add_endpoint"
+                ):
+                    if (
+                        first_add_endpoint_line is None
+                        or node.lineno < first_add_endpoint_line
+                    ):
+                        first_add_endpoint_line = node.lineno
+            return chat_app_line, terms_settings_line, first_add_endpoint_line
+    return None, None, None
+
+
+def _assert_init_ordering(source):
+    cfg_line, ts_line, ep_line = _init_line_numbers(source)
+    assert cfg_line is not None, "self.chat_app_config assignment not found in __init__"
+    assert ts_line is not None, "self.terms_settings assignment not found in __init__"
+    assert ep_line is not None, "add_endpoint call not found in __init__"
+    assert cfg_line < ts_line < ep_line
+
+
+class TestAstRouteRegistration:
+    """D7: chat routes use require_auth(require_terms(...)), /terms stays unwrapped."""
+
+    _SOURCE = Path(app_module.__file__).read_text()
+
+    @pytest.mark.parametrize(
+        "route,expected",
+        [
+            ("/chat", "self.require_auth(self.require_terms(self.index))"),
+            (
+                "/api/get_chat_response",
+                "self.require_auth(self.require_terms(self.get_chat_response))",
+            ),
+            (
+                "/api/get_chat_response_stream",
+                "self.require_auth(self.require_terms(self.get_chat_response_stream))",
+            ),
+            ("/terms", "self.require_auth(self.terms)"),
+        ],
+    )
+    def test_handler_shape(self, route, expected):
+        assert _handler_expr_for_route(self._SOURCE, route) == expected
+
+    def test_missing_require_terms_is_caught(self):
+        source = 'self.add_endpoint("/chat", "index", self.require_auth(self.index))'
+        with pytest.raises(AssertionError):
+            _assert_chat_handler_wrapped(source)
+
+
+class TestAstInitOrdering:
+    """D7: terms_settings is assigned in __init__ after chat_app_config and before the first route."""
+
+    def test_ordering_in_app_module(self):
+        source = Path(app_module.__file__).read_text()
+        _assert_init_ordering(source)
+
+    def test_swapped_order_is_caught(self):
+        source = """
+class FlaskAppWrapper:
+    def __init__(self):
+        self.terms_settings = TermsSettings.from_chat_app_config(self.chat_app_config)
+        self.chat_app_config = self.config["services"]["chat_app"]
+        self.add_endpoint("/chat", "index", self.require_auth(self.index))
+"""
+        with pytest.raises(AssertionError):
+            _assert_init_ordering(source)
+
+
+class TestTermsSettingsImport:
+    """D7: app.py re-exports TermsSettings so the same class is used throughout."""
+
+    def test_app_module_terms_settings_is_terms_gate_class(self):
+        assert app_module.TermsSettings is terms_gate.TermsSettings
