@@ -1,0 +1,368 @@
+diff --git a/src/cli/managers/deployment_manager.py b/src/cli/managers/deployment_manager.py
+index 33cd568..108b37b 100644
+--- a/src/cli/managers/deployment_manager.py
++++ b/src/cli/managers/deployment_manager.py
+@@ -4,9 +4,10 @@ import subprocess
+ import sys
+ import threading
+ from pathlib import Path
+-from typing import Tuple
++from typing import Iterable, Tuple
+ 
+ from src.cli.utils.command_runner import CommandRunner
++from src.cli.utils.redaction import mask_secret_values, secret_values_to_mask
+ from src.utils.logging import get_logger
+ 
+ logger = get_logger(__name__)
+@@ -24,9 +25,38 @@ class DeploymentError(Exception):
+ class DeploymentManager:
+     """Manages container deployment using Compose"""
+ 
+-    def __init__(self, use_podman: bool = False):
++    def __init__(self, use_podman: bool = False, secret_values: Iterable[str] = ()):
+         self.use_podman = use_podman
+         self.compose_tool = "podman compose" if use_podman else "docker compose"
++        # Compose output can quote a secret value (issue #862). Each command
++        # masks these values in its log lines, in its returned text, and in
++        # every DeploymentError message and .stderr.
++        self.secret_values = secret_values_to_mask(secret_values)
++
++    def _run_streaming(self, command: str, cwd: Path) -> Tuple[str, str, int]:
++        """Run a compose command and return its output with secret values masked."""
++        stdout, stderr, exit_code = CommandRunner.run_streaming(
++            command, cwd=cwd, redact=self.secret_values
++        )
++        return (
++            self._mask(stdout),
++            self._mask(stderr),
++            exit_code,
++        )
++
++    def _mask(self, text: str) -> str:
++        return mask_secret_values(text, self.secret_values)
++
++    def _error(self, message: str, exit_code: int) -> DeploymentError:
++        """Build a DeploymentError, raised from an except block, with masked text.
++
++        With secret values set, the error also hides the exception that it is
++        raised from: an uncaught traceback (``archi restart``) prints that
++        exception's raw text first. With no values, nothing changes.
++        """
++        error = DeploymentError(self._mask(message), exit_code)
++        error.__suppress_context__ = bool(self.secret_values)
++        return error
+ 
+     def start_deployment(self, deployment_dir: Path) -> None:
+         """Start the deployment using compose"""
+@@ -43,7 +73,7 @@ class DeploymentManager:
+         try:
+             self._validate_compose_file(compose_file)
+         except Exception as e:
+-            raise DeploymentError(f"Invalid compose file: {e}", 1)
++            raise self._error(f"Invalid compose file: {e}", 1)
+ 
+         flags = os.environ.get(
+             "ARCHI_COMPOSE_UP_FLAGS", "--build --force-recreate --always-recreate-deps"
+@@ -51,7 +81,7 @@ class DeploymentManager:
+         compose_cmd = f"{self.compose_tool} -f {compose_file} up -d {flags}"
+ 
+         try:
+-            stdout, stderr, exit_code = CommandRunner.run_streaming(
++            stdout, stderr, exit_code = self._run_streaming(
+                 compose_cmd, cwd=deployment_dir
+             )
+ 
+@@ -67,7 +97,7 @@ class DeploymentManager:
+             logger.warning("Deployment interrupted by user")
+             raise
+         except subprocess.SubprocessError as e:
+-            raise DeploymentError(
++            raise self._error(
+                 f"Failed to execute compose command: {e}", getattr(e, "returncode", 1)
+             )
+ 
+@@ -83,7 +113,7 @@ class DeploymentManager:
+         compose_cmd = f"{self.compose_tool} -f {compose_file} down"
+ 
+         try:
+-            stdout, stderr, exit_code = CommandRunner.run_streaming(
++            stdout, stderr, exit_code = self._run_streaming(
+                 compose_cmd, cwd=deployment_dir
+             )
+ 
+@@ -95,7 +125,7 @@ class DeploymentManager:
+                 logger.info("Deployment stopped successfully")
+ 
+         except subprocess.SubprocessError as e:
+-            raise DeploymentError(
++            raise self._error(
+                 f"Failed to stop deployment: {e}", getattr(e, "returncode", 1)
+             )
+ 
+@@ -118,7 +148,7 @@ class DeploymentManager:
+         try:
+             self._validate_compose_file(compose_file)
+         except Exception as e:
+-            raise DeploymentError(f"Invalid compose file: {e}", 1)
++            raise self._error(f"Invalid compose file: {e}", 1)
+ 
+         flags = []
+         if no_deps:
+@@ -132,7 +162,7 @@ class DeploymentManager:
+         compose_cmd = f"{self.compose_tool} -f {compose_file} up -d {flags_str} {service_name}".strip()
+ 
+         try:
+-            stdout, stderr, exit_code = CommandRunner.run_streaming(
++            stdout, stderr, exit_code = self._run_streaming(
+                 compose_cmd, cwd=deployment_dir
+             )
+ 
+@@ -147,7 +177,7 @@ class DeploymentManager:
+             logger.warning("Restart interrupted by user")
+             raise
+         except subprocess.SubprocessError as e:
+-            raise DeploymentError(
++            raise self._error(
+                 f"Failed to restart service: {e}", getattr(e, "returncode", 1)
+             )
+ 
+@@ -228,7 +258,7 @@ class DeploymentManager:
+         # Get list of images
+         images_cmd = f"{self.compose_tool} -f {compose_file} images -q"
+         try:
+-            stdout, stderr, exit_code = CommandRunner.run_streaming(
++            stdout, stderr, exit_code = self._run_streaming(
+                 images_cmd, cwd=deployment_dir
+             )
+             if exit_code == 0 and stdout.strip():
+@@ -237,7 +267,7 @@ class DeploymentManager:
+                 for image_id in stdout.strip().split("\n"):
+                     if image_id.strip():
+                         remove_cmd = f"{tool} rmi {image_id.strip()}"
+-                        CommandRunner.run_streaming(remove_cmd, cwd=deployment_dir)
++                        self._run_streaming(remove_cmd, cwd=deployment_dir)
+                         logger.info(f"Removing image with id: {image_id}")
+         except Exception as e:
+             logger.warning(f"Could not remove images: {e}")
+diff --git a/tests/unit/test_deployment_manager_redaction.py b/tests/unit/test_deployment_manager_redaction.py
+new file mode 100644
+index 0000000..201a9ee
+--- /dev/null
++++ b/tests/unit/test_deployment_manager_redaction.py
+@@ -0,0 +1,216 @@
++"""Tests for the secret-value mask in DeploymentManager (issue #862).
++
++`CommandRunner.run_streaming` is patched to return compose output that quotes
++a fake secret, so no test starts a container.
++"""
++
++import logging
++import subprocess
++import traceback
++
++import pytest
++
++from src.cli.managers import deployment_manager as dm_module
++from src.cli.managers.deployment_manager import DeploymentError, DeploymentManager
++from src.cli.utils.command_runner import CommandRunner
++
++FAKE_KEY = "sk-test-FAKE-0123456789"
++COMPOSE_STDERR = (
++    "service chatbot: env OPENAI_API_KEY=" + FAKE_KEY + "\nError: exit status 1\n"
++)
++
++
++@pytest.fixture
++def deployment_dir(tmp_path):
++    directory = tmp_path / "archi-smoke"
++    directory.mkdir()
++    (directory / "compose.yaml").write_text("services:\n  chatbot: {}\n")
++    return directory
++
++
++@pytest.fixture
++def compose_fails(monkeypatch):
++    """Patch run_streaming to fail with stderr that quotes the fake secret."""
++    calls = []
++
++    def _run_streaming(command, cwd=None, **kwargs):
++        calls.append({"command": command, "cwd": cwd, **kwargs})
++        return "", COMPOSE_STDERR, 1
++
++    monkeypatch.setattr(CommandRunner, "run_streaming", staticmethod(_run_streaming))
++    return calls
++
++
++def _assert_masked(error):
++    assert FAKE_KEY not in str(error)
++    assert FAKE_KEY not in error.stderr
++    assert "[REDACTED]" in str(error)
++    assert "[REDACTED]" in error.stderr
++
++
++def test_start_deployment_masks_the_error_message_and_stderr(
++    deployment_dir, compose_fails
++):
++    manager = DeploymentManager(secret_values=[FAKE_KEY])
++
++    with pytest.raises(DeploymentError) as excinfo:
++        manager.start_deployment(deployment_dir)
++
++    _assert_masked(excinfo.value)
++    assert excinfo.value.exit_code == 1
++
++
++def test_restart_service_masks_the_error_message_and_stderr(
++    deployment_dir, compose_fails
++):
++    manager = DeploymentManager(secret_values=[FAKE_KEY])
++
++    with pytest.raises(DeploymentError) as excinfo:
++        manager.restart_service(deployment_dir, "chatbot")
++
++    _assert_masked(excinfo.value)
++    assert excinfo.value.exit_code == 1
++
++
++def test_every_compose_call_passes_the_values_to_command_runner(
++    deployment_dir, compose_fails
++):
++    manager = DeploymentManager(secret_values=[FAKE_KEY, "short"])
++
++    with pytest.raises(DeploymentError):
++        manager.start_deployment(deployment_dir)
++    with pytest.raises(DeploymentError):
++        manager.restart_service(deployment_dir, "chatbot")
++    manager.stop_deployment(deployment_dir)
++
++    assert len(compose_fails) == 3
++    for call in compose_fails:
++        assert call["redact"] == (FAKE_KEY,), call
++
++
++def test_stop_deployment_logs_masked_stderr(deployment_dir, compose_fails, caplog):
++    caplog.set_level(logging.WARNING, logger=dm_module.__name__)
++    manager = DeploymentManager(secret_values=[FAKE_KEY])
++
++    manager.stop_deployment(deployment_dir)
++
++    messages = [record.getMessage() for record in caplog.records]
++    assert any("[REDACTED]" in m for m in messages), messages
++    assert not any(FAKE_KEY in m for m in messages), messages
++
++
++def test_without_secret_values_the_error_is_unchanged(deployment_dir, compose_fails):
++    manager = DeploymentManager()
++
++    with pytest.raises(DeploymentError) as excinfo:
++        manager.start_deployment(deployment_dir)
++
++    assert str(excinfo.value) == (
++        "Deployment failed with exit code 1\nError output:\n" + COMPOSE_STDERR
++    )
++    assert excinfo.value.stderr == COMPOSE_STDERR
++    assert compose_fails[0]["redact"] == ()
++
++
++@pytest.mark.parametrize(
++    "call",
++    [
++        pytest.param(lambda m, d: m.start_deployment(d), id="start_deployment"),
++        pytest.param(lambda m, d: m.stop_deployment(d), id="stop_deployment"),
++        pytest.param(
++            lambda m, d: m.restart_service(d, "chatbot"), id="restart_service"
++        ),
++    ],
++)
++def test_a_subprocess_error_is_masked(deployment_dir, monkeypatch, call):
++    def _run_streaming(command, cwd=None, **kwargs):
++        raise subprocess.TimeoutExpired(cmd=f"compose up {FAKE_KEY}", timeout=1)
++
++    monkeypatch.setattr(CommandRunner, "run_streaming", staticmethod(_run_streaming))
++    manager = DeploymentManager(secret_values=[FAKE_KEY])
++
++    with pytest.raises(DeploymentError) as excinfo:
++        call(manager, deployment_dir)
++
++    assert FAKE_KEY not in str(excinfo.value)
++    assert "[REDACTED]" in str(excinfo.value)
++    # An uncaught error (archi restart) prints its whole chain.
++    assert FAKE_KEY not in "".join(traceback.format_exception(excinfo.value))
++
++
++def test_without_secret_values_a_raised_error_keeps_its_chain(
++    deployment_dir, monkeypatch
++):
++    def _run_streaming(command, cwd=None, **kwargs):
++        raise subprocess.TimeoutExpired(cmd="compose up", timeout=1)
++
++    monkeypatch.setattr(CommandRunner, "run_streaming", staticmethod(_run_streaming))
++
++    with pytest.raises(DeploymentError) as excinfo:
++        DeploymentManager().start_deployment(deployment_dir)
++
++    assert isinstance(excinfo.value.__context__, subprocess.TimeoutExpired)
++    assert excinfo.value.__suppress_context__ is False
++
++
++@pytest.mark.parametrize(
++    "call",
++    [
++        pytest.param(lambda m, d: m.start_deployment(d), id="start_deployment"),
++        pytest.param(
++            lambda m, d: m.restart_service(d, "chatbot"), id="restart_service"
++        ),
++    ],
++)
++def test_an_invalid_compose_file_error_is_masked(tmp_path, compose_fails, call):
++    # PyYAML names the file in its error, so a value in the path reaches the
++    # message. This stands in for any secret text in the YAML error.
++    directory = tmp_path / f"archi-{FAKE_KEY}"
++    directory.mkdir()
++    (directory / "compose.yaml").write_text("services: [chatbot\n")
++    manager = DeploymentManager(secret_values=[FAKE_KEY])
++
++    with pytest.raises(DeploymentError) as excinfo:
++        call(manager, directory)
++
++    assert str(excinfo.value).startswith("Invalid compose file:")
++    assert FAKE_KEY not in str(excinfo.value)
++    assert FAKE_KEY not in "".join(traceback.format_exception(excinfo.value))
++    assert compose_fails == []
++
++
++def test_remove_images_passes_the_values_and_reads_the_image_ids(
++    deployment_dir, monkeypatch
++):
++    calls = []
++
++    def _run_streaming(command, cwd=None, **kwargs):
++        calls.append((command, kwargs.get("redact")))
++        if command.endswith("images -q"):
++            return "img-one\nimg-two\n", "", 0
++        return "", "", 0
++
++    monkeypatch.setattr(CommandRunner, "run_streaming", staticmethod(_run_streaming))
++    manager = DeploymentManager(secret_values=[FAKE_KEY])
++
++    manager._remove_images(deployment_dir)
++
++    assert [command for command, _ in calls[1:]] == [
++        "docker rmi img-one",
++        "docker rmi img-two",
++    ]
++    assert all(redact == (FAKE_KEY,) for _, redact in calls), calls
++
++
++def test_run_streaming_masks_both_streams_from_any_runner(deployment_dir, monkeypatch):
++    # The manager masks again on its own, so a runner that returns raw text
++    # (a patched one, as here) still gives masked stdout and stderr.
++    def _run_streaming(command, cwd=None, **kwargs):
++        return f"out {FAKE_KEY}\n", f"err {FAKE_KEY}\n", 0
++
++    monkeypatch.setattr(CommandRunner, "run_streaming", staticmethod(_run_streaming))
++    manager = DeploymentManager(secret_values=[FAKE_KEY])
++
++    result = manager._run_streaming("docker compose ps", cwd=deployment_dir)
++
++    assert result == ("out [REDACTED]\n", "err [REDACTED]\n", 0)
