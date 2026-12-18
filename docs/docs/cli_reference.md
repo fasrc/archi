@@ -82,7 +82,7 @@ archi create -n my-archi --dev -f -c config.yaml -e .secrets.env \
 
 `archi create`, `archi restart` and `archi evaluate` replace each known secret value with `[REDACTED]` in the compose output that they log, return or put into an error message, and in the error message and `-v 4` traceback of a failed `create` or `evaluate`. For `create` and `evaluate`, the known values are the values in the `--env-file` file. For `restart`, they are the values in the deployment's own `.env` file and `secrets/*.txt` files. With `--force`, `create` and `evaluate` first tear down the old deployment, and that teardown masks the values in the old deployment's own `.env` file and `secrets/*.txt` files. A value shorter than 8 characters is not masked, so that common short words and numbers in normal output stay readable. A value of 8 or more characters is masked wherever it occurs, also inside normal output such as a container name. A value that compose reads or prints in another form, for example a value that holds `$` or quotes, can still show in part.
 
-The mask does not hide the secrets from the container runtime. Every service except `grafana` receives the full `.env` file, so `docker compose config`, and `docker inspect` or `docker exec <container> env` on those containers, still show every value. Treat the output of those commands as secret.
+The mask does not hide the secrets from the container runtime. Every service except `grafana` receives the full `.env` file, and `grafana` receives `PG_PASSWORD`. So `docker compose config`, `docker inspect <container>` and `docker exec <container> env` still show secret values, for every service. Treat the output of those commands as secret.
 
 ---
 

@@ -101,6 +101,13 @@ def deployment_secret_values(deployment_dir: Path) -> Tuple[str, ...]:
     secrets_dir = deployment_dir / "secrets"
     if secrets_dir.is_dir():
         for secret_file in sorted(secrets_dir.glob("*.txt")):
+            # A read of a named pipe or a device can block, so read regular files only.
+            if not secret_file.is_file():
+                logger.warning(
+                    f"Could not read {secret_file} to mask its value: "
+                    "not a regular file"
+                )
+                continue
             try:
                 values.append(secret_file.read_text(encoding="utf-8"))
             except (OSError, UnicodeDecodeError) as exc:

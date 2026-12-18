@@ -7,8 +7,10 @@ file's content.
 """
 
 import logging
+import os
 import shlex
 import sys
+import threading
 
 import pytest
 
@@ -109,3 +111,37 @@ def test_an_undecodable_env_file_warning_hides_its_content(tmp_path, caplog):
     assert any(".env" in m for m in warnings), warnings
     assert any("UnicodeDecodeError" in m for m in warnings), warnings
     assert not any(FAKE_KEY in m for m in warnings), warnings
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs POSIX named pipes")
+def test_a_named_pipe_in_secrets_is_skipped_without_blocking(tmp_path, caplog):
+    # A read of a named pipe with no writer blocks forever, before any
+    # exception can be caught. The scan must not stop restart or teardown.
+    deployment_dir = tmp_path / "archi-smoke"
+    secrets_dir = deployment_dir / "secrets"
+    secrets_dir.mkdir(parents=True)
+    (secrets_dir / "git_token.txt").write_text(FAKE_TOKEN, encoding="utf-8")
+    fifo = secrets_dir / "stale.txt"
+    os.mkfifo(fifo)
+    caplog.set_level(logging.WARNING, logger=REDACTION_LOGGER)
+
+    result = {}
+
+    def _scan():
+        result["values"] = deployment_secret_values(deployment_dir)
+
+    worker = threading.Thread(target=_scan, daemon=True)
+    worker.start()
+    worker.join(timeout=5)
+    if worker.is_alive():
+        # Release the blocked reader, so that the test process can end.
+        try:
+            os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
+        except OSError:
+            pass
+        worker.join(timeout=5)
+        pytest.fail("deployment_secret_values blocked on a named pipe in secrets/")
+
+    assert result["values"] == (FAKE_TOKEN,)
+    warnings = [record.getMessage() for record in caplog.records]
+    assert any("stale.txt" in m for m in warnings), warnings

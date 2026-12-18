@@ -3,7 +3,7 @@
 ### Requirement: The CLI SHALL mask known secret values in the compose output that it logs, returns or puts into an error message
 `CommandRunner.run_simple` and `CommandRunner.run_streaming` MUST accept a keyword-only argument `redact` (default empty). Each value in `redact` MUST be replaced with `[REDACTED]` in the logged command line, in each logged output line, and in the returned stdout and stderr. The command that runs MUST be the unmasked command.
 
-A value MUST be masked when it is a string of 8 or more characters after surrounding whitespace is removed. A shorter value, an empty value, and a value that is not a string MUST NOT be masked. When one value contains another, the longer value MUST be masked as a whole. Each line of a multi-line value MUST also be masked when it has 8 or more characters after surrounding whitespace is removed.
+A value MUST be masked when it is a string of 8 or more characters after surrounding whitespace is removed. A shorter value, an empty value, and a value that is not a string MUST NOT be masked. Occurrences that overlap, or that lie inside each other, MUST be masked as one span, so that no part of any value stays in the text. Each line of a multi-line value MUST also be masked when it has 8 or more characters after surrounding whitespace is removed.
 
 With `redact` empty, the returned text and the log records MUST be the same as before this change.
 
@@ -16,9 +16,13 @@ With `redact` empty, the returned text and the log records MUST be the same as b
 - **WHEN** `run_streaming` or `run_simple` runs the same command with `redact` empty or not given
 - **THEN** the returned stdout, stderr and exit code are the same as the child's raw output
 
-#### Scenario: An overlap is masked longest first
+#### Scenario: A value inside a longer value is masked as a whole
 - **WHEN** the values are `FAKE-0123456789` and `sk-test-FAKE-0123456789`, in that order, and the text holds the longer value
 - **THEN** the text holds `[REDACTED]` where the longer value was, not `sk-test-[REDACTED]`
+
+#### Scenario: Two values that overlap in part are masked as one span
+- **WHEN** the values are `sk-test-FAKE-AAAA` and `AAAA-FAKE-tail-0123`, and the text is `value=sk-test-FAKE-AAAA-FAKE-tail-0123`
+- **THEN** the masked text is `value=[REDACTED]`
 
 #### Scenario: A multi-line value is masked line by line
 - **WHEN** `run_streaming` runs a command that prints a multi-line value in `redact`, each line 8 or more characters
@@ -51,7 +55,7 @@ With `redact` empty, the returned text and the log records MUST be the same as b
 ### Requirement: archi create, evaluate and restart SHALL never print a known secret value from a failed deployment
 `archi create` and `archi evaluate` MUST give every value of the `--env-file` file to their `DeploymentManager`. They MUST mask those values in the `ClickException` text of a failure and in the traceback that `-v 4` prints.
 
-`archi restart` MUST give its `DeploymentManager` the values of the deployment's own `.env` file and `secrets/*.txt` files, read before the restart, in every branch (with or without `--config`, with or without `--env-file`). A file that cannot be read MUST NOT stop the restart, and the warning about it MUST NOT hold the file's content.
+`archi restart` MUST give its `DeploymentManager` the values of the deployment's own `.env` file and `secrets/*.txt` files, read before the restart, in every branch (with or without `--config`, with or without `--env-file`). A file that cannot be read MUST NOT stop the restart, and the warning about it MUST NOT hold the file's content. A `secrets/*.txt` entry that is not a regular file, for example a named pipe, MUST be skipped without a read.
 
 The `--force` teardown of `archi create` and `archi evaluate` MUST give its `DeploymentManager` the values of the old deployment's `.env` file and `secrets/*.txt` files.
 
@@ -76,3 +80,8 @@ The `--force` teardown of `archi create` and `archi evaluate` MUST give its `Dep
 - **WHEN** `remove_existing_deployment` tears down a deployment whose `.env` and `secrets/` hold values and `compose down` fails with stderr that quotes them
 - **THEN** no log record holds either value
 - **AND** the deployment directory is still removed
+
+#### Scenario: A named pipe in the secrets directory
+- **WHEN** the deployment's `secrets/` directory holds a regular file `git_token.txt` and a named pipe `stale.txt` that no process writes to
+- **THEN** the value scan returns the value of `git_token.txt` without a wait
+- **AND** a warning names `stale.txt`
