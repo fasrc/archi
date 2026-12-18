@@ -193,7 +193,7 @@ order. The rules of section 0 apply. These tasks also add one new test file,
       Tick this box, `git add docs/docs/cli_reference.md` and this `tasks.md`, and commit
       through the hook. Message first line: `docs(cli): correct the secret-values note (#862)`.
 
-- [ ] 4.3 Publish the review fixes.
+- [x] 4.3 Publish the review fixes.
       1. Run `git diff origin/dev --stat`. It must list only the 5 source files, the 5 new
          test files, `docs/docs/cli_reference.md`, and the files of this change folder. Remove
          any other file from the branch.
