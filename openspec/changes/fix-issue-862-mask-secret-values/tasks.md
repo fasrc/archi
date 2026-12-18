@@ -105,7 +105,7 @@
 
 ## 3. Verify, push, and open the PR
 
-- [ ] 3.1 Publish. Do not run the gate on its own; the hook commit below runs it.
+- [x] 3.1 Publish. Do not run the gate on its own; the hook commit below runs it.
       1. If `command -v openspec` finds the CLI, run
          `openspec validate fix-issue-862-mask-secret-values --strict` and confirm that it
          passes; if not, skip it (Loop 1 validated the change on the host).
