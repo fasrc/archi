@@ -500,9 +500,18 @@ def delete(
         # Clean the name
         name = name.strip()
 
+        # Confirm deletion if removing volumes
+        if rmv:
+            click.confirm(
+                f"This will permanently delete volumes for deployment '{name}'. Continue?",
+                abort=True,
+            )
+
         # compose down reads the deployment's own .env and secrets/ files, so
-        # those are the values to mask (issue #864). The directory is the one
-        # that delete_deployment stops and removes.
+        # those are the values to mask (issue #864). Read them after the
+        # confirmation, just before compose down, so that a file that changes
+        # while the prompt waits is masked too. The directory is the one that
+        # delete_deployment stops and removes.
         archi_dir = os.environ.get(
             "ARCHI_DIR", os.path.join(os.path.expanduser("~"), ".archi")
         )
@@ -510,13 +519,6 @@ def delete(
         deployment_manager = DeploymentManager(
             use_podman=podman, secret_values=secret_values
         )
-
-        # Confirm deletion if removing volumes
-        if rmv:
-            click.confirm(
-                f"This will permanently delete volumes for deployment '{name}'. Continue?",
-                abort=True,
-            )
 
         # Perform deletion using DeploymentManager
         deployment_manager.delete_deployment(

@@ -16,6 +16,7 @@ from click.testing import CliRunner
 
 from src.cli import cli_main
 from src.cli.managers.deployment_manager import DeploymentManager
+from src.cli.managers.volume_manager import VolumeManager
 from src.cli.utils.command_runner import CommandRunner
 from tests.unit.test_cli_create_dev_smoke import archi_home
 from tests.unit.test_cli_secret_masking import (
@@ -52,6 +53,37 @@ def test_delete_masks_the_deployment_secrets_in_compose_down_output(
     assert not deployment_dir.exists(), "delete must still remove the directory"
 
 
+def test_delete_masks_a_secret_that_changes_while_rmv_waits_for_confirmation(
+    archi_home, monkeypatch
+):
+    """The values are read after the --rmv confirmation, just before compose down.
+
+    A secret file that changes while the prompt waits holds the value that
+    compose reads, so that value is the one to mask.
+    """
+    deployment_dir = _write_deployment(archi_home)
+    new_token = "ghp-test-FAKE-rotated-0123456"
+
+    def _confirm(text, abort=False, **kwargs):
+        (deployment_dir / "secrets" / "git_token.txt").write_text(new_token)
+        return True
+
+    def _run_streaming(command, cwd=None, **kwargs):
+        return "", f"git token {new_token}\n", 1
+
+    monkeypatch.setattr(cli_main.click, "confirm", _confirm)
+    monkeypatch.setattr(CommandRunner, "run_streaming", staticmethod(_run_streaming))
+    monkeypatch.setattr(
+        VolumeManager, "remove_deployment_volumes", lambda self, *a, **k: None
+    )
+
+    result = CliRunner().invoke(cli_main.delete, ["--name", "smoke", "--rmv"])
+
+    assert result.exit_code == 0, result.output
+    assert new_token not in result.output, result.output
+    assert "git token [REDACTED]" in result.output, result.output
+
+
 def test_delete_masks_an_exception_text_and_its_traceback(archi_home, monkeypatch):
     _write_deployment(archi_home)
 
@@ -68,12 +100,34 @@ def test_delete_masks_an_exception_text_and_its_traceback(archi_home, monkeypatc
     assert "unexpected failure near [REDACTED]" in result.output, result.output
 
 
-@pytest.mark.parametrize("args", [["--list"], []])
-def test_delete_without_a_name_reads_no_secret_file(archi_home, monkeypatch, args):
+@pytest.mark.parametrize(
+    "args, exit_code, expected_lines",
+    [
+        (["--list"], 0, ["Available deployments:", "  - smoke"]),
+        (
+            [],
+            1,
+            [
+                "Error: Please provide a deployment name using --name.",
+                "Available deployments: smoke",
+                "Use 'archi delete --list' to see all deployments.",
+            ],
+        ),
+    ],
+    ids=["list", "no-name"],
+)
+def test_delete_without_a_name_reads_no_secret_file(
+    archi_home, monkeypatch, args, exit_code, expected_lines
+):
     """--list and a missing --name end before the name is known.
 
     They read no secret file and build the manager with no values, as before
-    this change, and the except block works when no value was read.
+    this change, and the except block works when no value was read. Their
+    output is the output of the same test on the tree before this change.
+
+    `DeploymentManager` has no `list_deployments` method (issue #869), so the
+    test gives it one. The test then holds the output of `delete` itself,
+    before and after the fix of #869.
     """
     _write_deployment(archi_home)
     reads = []
@@ -88,11 +142,14 @@ def test_delete_without_a_name_reads_no_secret_file(archi_home, monkeypatch, arg
         cli_main, "deployment_secret_values", lambda path: reads.append(path) or ()
     )
     monkeypatch.setattr(DeploymentManager, "__init__", _recording_init)
+    monkeypatch.setattr(
+        DeploymentManager, "list_deployments", lambda self: ["smoke"], raising=False
+    )
 
     result = CliRunner().invoke(cli_main.delete, args)
 
     assert reads == [], reads
     assert built == [()], built
-    assert result.exception is None or isinstance(result.exception, SystemExit), repr(
-        result.exception
-    )
+    assert result.exit_code == exit_code, result.output
+    for line in expected_lines:
+        assert line in result.output, result.output
