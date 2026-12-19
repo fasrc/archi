@@ -462,6 +462,9 @@ def delete(
 
     setup_cli_logging(verbosity=verbosity)
     logger = get_logger(__name__)
+    # Set before the try, so that the except block also works for a failure
+    # that occurs before the deployment name is known (issue #864).
+    secret_values = ()
 
     try:
         # We don't know which tool was used to create it, so try to detect from files
@@ -497,6 +500,17 @@ def delete(
         # Clean the name
         name = name.strip()
 
+        # compose down reads the deployment's own .env and secrets/ files, so
+        # those are the values to mask (issue #864). The directory is the one
+        # that delete_deployment stops and removes.
+        archi_dir = os.environ.get(
+            "ARCHI_DIR", os.path.join(os.path.expanduser("~"), ".archi")
+        )
+        secret_values = deployment_secret_values(Path(archi_dir) / f"archi-{name}")
+        deployment_manager = DeploymentManager(
+            use_podman=podman, secret_values=secret_values
+        )
+
         # Confirm deletion if removing volumes
         if rmv:
             click.confirm(
@@ -513,8 +527,12 @@ def delete(
         )
 
     except Exception as e:
-        traceback.print_exc()
-        raise click.ClickException(str(e))
+        click.echo(
+            mask_secret_values(traceback.format_exc(), secret_values),
+            err=True,
+            nl=False,
+        )
+        raise click.ClickException(mask_secret_values(str(e), secret_values))
 
 
 @click.command()

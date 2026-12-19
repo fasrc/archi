@@ -47,7 +47,7 @@
 
 ## 1. The delete call site and the docs
 
-- [ ] 1.1 Red then green for `archi delete`, then the docs, in ONE commit (design D1-D4).
+- [x] 1.1 Red then green for `archi delete`, then the docs, in ONE commit (design D1-D4).
       Check the SHA-256 sums of the two patches against "Measured". The patches are in
       `openspec/changes/fix-issue-864-delete-secret-masking/patches/`.
       1. `git apply --check -p1 <dir>/A-delete-call-site.diff`, then
