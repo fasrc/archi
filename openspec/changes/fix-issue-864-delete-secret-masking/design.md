@@ -52,7 +52,7 @@ The "Secret values in output" note under `archi create` in `docs/docs/cli_refere
 | The new test file fails before plan steps 3-4 with an `AssertionError` on the fake value, and passes after | `tests/unit/test_cli_delete_secret_masking.py`: red `3 failed, 2 passed` (each failure is `AssertionError: ... assert 'sk-test-FAKE-0123456789' not in ...`), green `5 passed` |
 | The manager that runs `delete_deployment` gets `secret_values=` | `grep -n "secret_values=" src/cli/cli_main.py` shows `520:            use_podman=podman, secret_values=secret_values` (the `DeploymentManager(` at `:519`) |
 | No `traceback.print_exc()` in `delete` | `grep -n "traceback.print_exc()" src/cli/cli_main.py` prints nothing (exit 1); on `origin/dev` it printed `516:` |
-| `archi delete --list` output is unchanged | `test_delete_without_a_name_reads_no_secret_file[list]` and `[no-name]` assert the exit code and the output lines of `delete`, with a stub `list_deployments` (#869); the same two tests pass on `origin/dev` `32b80f91`. Also the measurement in D3 |
+| `archi delete --list` output is unchanged | `test_delete_without_a_name_reads_no_secret_file[list]` and `[no-name]` assert the exit code and the output lines of `delete`, with a stub `list_deployments` (#869); the same two tests pass on `origin/dev` `32b80f91`. `test_delete_without_a_name_on_the_real_manager_reads_no_secret_file[list]` and `[no-name]` run the same paths with no stub (today the `AttributeError` of #869) and hold the no-read and no-`UnboundLocalError` invariants, not the error text, so the fix of #869 does not make them fail; they also pass on `origin/dev` (review round 2). Also the measurement in D3 |
 | The gate is green through the hook | the task 1.1 and 2.1 commits |
 
 Also: `test_delete_masks_the_deployment_secrets_in_compose_down_output[smoke]` and `[ smoke ]` prove that the `compose down` warning holds `[REDACTED]` twice and neither fake value, that exactly one command ran and it ends in ` down`, and that the deployment directory is still removed. `test_delete_masks_an_exception_text_and_its_traceback` proves that the error line and the traceback hold `unexpected failure near [REDACTED]` and not the value.
@@ -63,12 +63,12 @@ Each mutant fails at least one named test of the new file:
 
 | Mutant | Failing tests |
 |---|---|
-| M1: no `secret_values = ()` before the `try` | `test_delete_without_a_name_reads_no_secret_file[no-name]` |
+| M1: no `secret_values = ()` before the `try` | `test_delete_without_a_name_reads_no_secret_file[no-name]`, `test_delete_without_a_name_on_the_real_manager_reads_no_secret_file[list]`, `[no-name]` |
 | M2: read the values before `name = name.strip()` | `test_delete_masks_the_deployment_secrets_in_compose_down_output[ smoke ]` |
 | M3: keep `traceback.print_exc()` | `test_delete_masks_an_exception_text_and_its_traceback` |
 | M4: `ClickException(str(e))` without the mask | `test_delete_masks_an_exception_text_and_its_traceback` |
 | M5: build the delete manager without `secret_values=` | `test_delete_masks_the_deployment_secrets_in_compose_down_output[smoke]`, `[ smoke ]`, `test_delete_masks_a_secret_that_changes_while_rmv_waits_for_confirmation` |
-| M6: read the values before the `try` (also for `--list`) | `test_delete_without_a_name_reads_no_secret_file[list]`, `[no-name]` |
+| M6: read the values before the `try` (also for `--list`) | `test_delete_without_a_name_reads_no_secret_file[list]`, `[no-name]`, `test_delete_without_a_name_on_the_real_manager_reads_no_secret_file[list]`, `[no-name]` |
 | M7: read the values before the `--rmv` confirmation | `test_delete_masks_a_secret_that_changes_while_rmv_waits_for_confirmation` |
 
 A mutant that uses the module constant `ARCHI_DIR` in place of the `os.environ.get` expression is not detected, because the `archi_home` fixture sets both to the same directory. In a real run the two are equal (D1).

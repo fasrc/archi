@@ -100,6 +100,24 @@ def test_delete_masks_an_exception_text_and_its_traceback(archi_home, monkeypatc
     assert "unexpected failure near [REDACTED]" in result.output, result.output
 
 
+def _invoke_and_record(monkeypatch, args):
+    """Run `delete` and record each secret file read and each manager built."""
+    reads = []
+    built = []
+    original_init = DeploymentManager.__init__
+
+    def _recording_init(self, use_podman=False, secret_values=()):
+        built.append(tuple(secret_values))
+        original_init(self, use_podman=use_podman, secret_values=secret_values)
+
+    monkeypatch.setattr(
+        cli_main, "deployment_secret_values", lambda path: reads.append(path) or ()
+    )
+    monkeypatch.setattr(DeploymentManager, "__init__", _recording_init)
+    result = CliRunner().invoke(cli_main.delete, args)
+    return result, reads, built
+
+
 @pytest.mark.parametrize(
     "args, exit_code, expected_lines",
     [
@@ -130,26 +148,35 @@ def test_delete_without_a_name_reads_no_secret_file(
     before and after the fix of #869.
     """
     _write_deployment(archi_home)
-    reads = []
-    built = []
-    original_init = DeploymentManager.__init__
-
-    def _recording_init(self, use_podman=False, secret_values=()):
-        built.append(tuple(secret_values))
-        original_init(self, use_podman=use_podman, secret_values=secret_values)
-
-    monkeypatch.setattr(
-        cli_main, "deployment_secret_values", lambda path: reads.append(path) or ()
-    )
-    monkeypatch.setattr(DeploymentManager, "__init__", _recording_init)
     monkeypatch.setattr(
         DeploymentManager, "list_deployments", lambda self: ["smoke"], raising=False
     )
 
-    result = CliRunner().invoke(cli_main.delete, args)
+    result, reads, built = _invoke_and_record(monkeypatch, args)
 
     assert reads == [], reads
     assert built == [()], built
     assert result.exit_code == exit_code, result.output
     for line in expected_lines:
         assert line in result.output, result.output
+
+
+@pytest.mark.parametrize("args", [["--list"], []], ids=["list", "no-name"])
+def test_delete_without_a_name_on_the_real_manager_reads_no_secret_file(
+    archi_home, monkeypatch, args
+):
+    """The same two paths with the real `DeploymentManager`, with no stub.
+
+    Before the fix of #869 both paths raise an `AttributeError` for
+    `list_deployments`, so the except block runs with no values to mask. The
+    test does not hold that error text, so the fix of #869 does not make it fail.
+    """
+    _write_deployment(archi_home)
+
+    result, reads, built = _invoke_and_record(monkeypatch, args)
+
+    assert reads == [], reads
+    assert built == [()], built
+    assert result.exception is None or isinstance(result.exception, SystemExit), repr(
+        result.exception
+    )
