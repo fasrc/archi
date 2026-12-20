@@ -48,7 +48,7 @@
 
 ## 1. The fix
 
-- [ ] 1.1 Red then green for the literal form and the names after a `$`, in ONE commit
+- [x] 1.1 Red then green for the literal form and the names after a `$`, in ONE commit
       (design D1-D4). Check the SHA-256 sum of the patch against "Measured". The patch is
       `openspec/changes/fix-issue-871-mask-compose-interpolation-fragments/patches/A-redaction.diff`
       (`<p>` below).

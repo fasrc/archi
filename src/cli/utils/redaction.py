@@ -6,6 +6,7 @@ This module replaces each known secret value wherever it occurs, which is the
 model of ``src.evaluation.qa.oracle.bounded_diagnostic``.
 """
 
+import re
 from pathlib import Path
 from typing import Iterable, Optional, Tuple
 
@@ -21,6 +22,10 @@ REDACTED = "[REDACTED]"
 # word or number in normal output (a port, "chatbot", "true"), and masking it
 # would erase that output.
 MIN_SECRET_LENGTH = 8
+
+# Compose interpolates `$NAME` and `${NAME}` inside a `.env` value, and its
+# warning for an unset name quotes that name, which is a part of the value.
+_COMPOSE_VARIABLE_NAME = re.compile(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)")
 
 
 def secret_values_to_mask(values: Optional[Iterable[str]]) -> Tuple[str, ...]:
@@ -80,6 +85,18 @@ def mask_secret_values(text: str, values: Optional[Iterable[str]]) -> str:
     return "".join(pieces)
 
 
+def _compose_variable_names(values: Iterable[Optional[str]]) -> list[str]:
+    """Return each name that compose interpolates after a `$` in ``values``.
+
+    A value that is not a string (a `.env` key with no `=`) gives no names.
+    """
+    names = []
+    for value in values:
+        if isinstance(value, str):
+            names.extend(_COMPOSE_VARIABLE_NAME.findall(value))
+    return names
+
+
 def deployment_secret_values(deployment_dir: Path) -> Tuple[str, ...]:
     """Return the secret values that the containers of a deployment receive.
 
@@ -95,7 +112,12 @@ def deployment_secret_values(deployment_dir: Path) -> Tuple[str, ...]:
     env_file = deployment_dir / ".env"
     try:
         if env_file.is_file():
-            values.extend(dotenv_values(env_file).values())
+            env_values = [
+                *dotenv_values(env_file).values(),
+                *dotenv_values(env_file, interpolate=False).values(),
+            ]
+            values.extend(env_values)
+            values.extend(_compose_variable_names(env_values))
     except (OSError, UnicodeDecodeError) as exc:
         logger.warning(
             f"Could not read {env_file} to mask its values: {type(exc).__name__}"
