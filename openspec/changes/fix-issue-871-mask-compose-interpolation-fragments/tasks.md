@@ -82,7 +82,7 @@
       grep output in the commit body. Message first line:
       `fix(cli): mask the name that compose quotes after a $ in a .env value (#871)`.
 
-- [ ] 1.2 The docs note (design D5). Check the SHA-256 sum of
+- [x] 1.2 The docs note (design D5). Check the SHA-256 sum of
       `openspec/changes/fix-issue-871-mask-compose-interpolation-fragments/patches/B-docs.diff`
       against "Measured", run `git apply --check -p1` on it, then `git apply -p1` on it. It
       changes only `docs/docs/cli_reference.md`: 1 line under "Secret values in output" of
