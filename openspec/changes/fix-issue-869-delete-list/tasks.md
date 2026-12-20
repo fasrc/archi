@@ -47,7 +47,7 @@
 
 ## 1. The fix
 
-- [ ] 1.1 Red then green for `archi delete --list` and a missing `--name`, in ONE commit
+- [x] 1.1 Red then green for `archi delete --list` and a missing `--name`, in ONE commit
       (design D1-D4). Check the SHA-256 sum of the patch against "Measured". The patch is
       `openspec/changes/fix-issue-869-delete-list/patches/A-delete-list.diff` (`<p>` below).
       1. `git apply --check -p1 <p>`, then `git apply -p1 --include='tests/*' <p>` (the test

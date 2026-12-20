@@ -472,7 +472,7 @@ def delete(
 
         # Handle list option
         if list_deployments:
-            deployments = deployment_manager.list_deployments()
+            deployments = _deployment_names()
             if deployments:
                 logger.info("Available deployments:")
                 for deployment in deployments:
@@ -483,7 +483,7 @@ def delete(
 
         # Validate name is provided
         if not name:
-            available = deployment_manager.list_deployments()
+            available = _deployment_names()
             if available:
                 available_str = ", ".join(available)
                 raise click.ClickException(
@@ -766,19 +766,40 @@ def list_services():
         click.echo(f"  {name:20}{definition.description}")
 
 
+def _deployment_dirs(archi_dir: Path) -> List[Path]:
+    """Return the deployment directories (``archi-*``) under ``archi_dir``.
+
+    The order is the order of the directory scan. A missing ``archi_dir``
+    holds no deployments.
+    """
+    if not archi_dir.exists():
+        return []
+    return [
+        d for d in archi_dir.iterdir() if d.is_dir() and d.name.startswith("archi-")
+    ]
+
+
+def _deployment_names() -> List[str]:
+    """Return the sorted names that ``archi delete --name`` accepts (issue #869).
+
+    Reads ``ARCHI_DIR`` from the environment, as
+    ``DeploymentManager.delete_deployment`` does, so that each listed name
+    finds its directory. Only the leading ``archi-`` is removed: the
+    deployment ``archi-dev`` is the directory ``archi-archi-dev``.
+    """
+    archi_dir = os.environ.get(
+        "ARCHI_DIR", os.path.join(os.path.expanduser("~"), ".archi")
+    )
+    return sorted(
+        d.name.removeprefix("archi-") for d in _deployment_dirs(Path(archi_dir))
+    )
+
+
 @click.command()
 def list_deployments():
     """List all existing deployments"""
 
-    archi_dir = Path(ARCHI_DIR)
-
-    if not archi_dir.exists():
-        click.echo("No deployments found")
-        return
-
-    deployments = [
-        d for d in archi_dir.iterdir() if d.is_dir() and d.name.startswith("archi-")
-    ]
+    deployments = _deployment_dirs(Path(ARCHI_DIR))
 
     if not deployments:
         click.echo("No deployments found")
