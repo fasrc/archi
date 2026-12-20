@@ -164,3 +164,85 @@ def test_command_runner_raw_stdout_masks_the_log_and_stderr(caplog):
     assert "id [REDACTED]" in messages, messages
     assert "err [REDACTED]" in messages, messages
     assert not any(SECRET in m for m in messages), messages
+
+
+def _patch_compose(monkeypatch, *, images_exit_code=0, images_error=None):
+    """Patch run_streaming with a fake compose that has a container until `down`.
+
+    As Docker Compose does, ``images -q`` lists only the images of containers
+    that exist, so after ``down`` it prints nothing (PR #879 review). The fake
+    returns the commands in the order of the calls.
+    """
+    calls = []
+    containers = [IMAGE_ID]
+
+    def _run_streaming(command, cwd=None, *, redact=(), raw_stdout=False):
+        calls.append(command)
+        stdout, exit_code = "", 0
+        if command.endswith(" images -q"):
+            if images_error is not None:
+                raise images_error
+            stdout = "".join(f"{image_id}\n" for image_id in containers)
+            exit_code = images_exit_code
+        elif command.endswith(" down"):
+            containers.clear()
+        else:
+            stdout = f"Deleted: {IMAGE_ID}\n"
+        if not raw_stdout:
+            stdout = mask_secret_values(stdout, redact)
+        return stdout, "", exit_code
+
+    monkeypatch.setattr(CommandRunner, "run_streaming", staticmethod(_run_streaming))
+    return calls
+
+
+def test_delete_reads_the_image_ids_before_compose_down(deployment_dir, monkeypatch):
+    calls = _patch_compose(monkeypatch)
+    monkeypatch.setenv("ARCHI_DIR", str(deployment_dir.parent))
+    manager = DeploymentManager(secret_values=[SECRET])
+    compose = f"{manager.compose_tool} -f {deployment_dir / 'compose.yaml'}"
+
+    manager.delete_deployment("smoke", remove_images=True, remove_files=False)
+
+    assert calls == [
+        f"{compose} images -q",
+        f"{compose} down",
+        f"docker rmi {IMAGE_ID}",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("images_exit_code", "images_error", "warnings"),
+    [
+        (1, None, []),
+        (
+            0,
+            RuntimeError(f"images failed for {IMAGE_ID}"),
+            [f"Could not remove images: images failed for {MASKED_ID}"],
+        ),
+    ],
+    ids=["exit-code", "exception"],
+)
+def test_a_failed_image_lookup_still_stops_the_deployment(
+    deployment_dir, monkeypatch, caplog, images_exit_code, images_error, warnings
+):
+    calls = _patch_compose(
+        monkeypatch, images_exit_code=images_exit_code, images_error=images_error
+    )
+    monkeypatch.setenv("ARCHI_DIR", str(deployment_dir.parent))
+    caplog.set_level(logging.DEBUG, logger=dm_module.__name__)
+    manager = DeploymentManager(secret_values=[SECRET])
+    compose = f"{manager.compose_tool} -f {deployment_dir / 'compose.yaml'}"
+
+    manager.delete_deployment("smoke", remove_images=True, remove_files=False)
+
+    assert calls == [f"{compose} images -q", f"{compose} down"]
+    assert _messages(caplog, logging.WARNING) == warnings
+    assert not any(SECRET in m for m in _messages(caplog))
+
+
+def test_no_compose_file_gives_no_image_ids(tmp_path, monkeypatch):
+    calls = _patch_compose(monkeypatch)
+
+    assert DeploymentManager(secret_values=[SECRET])._image_ids(tmp_path) == []
+    assert calls == []

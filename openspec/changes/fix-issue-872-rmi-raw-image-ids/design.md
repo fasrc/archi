@@ -47,6 +47,12 @@ The raw IDs are now in local scope while the loop runs. The issue's acceptance c
 
 `docs/docs/cli_reference.md:115` says that `archi delete` masks the deployment's values "in the compose output that it logs (for example the `compose down` warning) and in its error message and traceback". This stays true. The `--rmi` row (`:100`) says "Also remove container images", which this change makes true for an ID that holds a value. The new WARNING is ordinary log output, so no page needs to list it.
 
+### D6. Read the image IDs before `compose down` (PR #879 review, 2026-12-20)
+
+`delete_deployment` ran `compose down` first and `images -q` after it. `compose images` lists only the images of containers that exist, so on Docker the lookup found no IDs and `--rmi` removed nothing whenever `down` succeeded. This order is older than #872, but it made D1-D4 inert on the normal path. A live probe on Docker Compose 5.6.1 (one `FROM scratch` image, `compose create`) printed the image ID before `down` and nothing, exit 0, after it.
+
+`_image_ids` now holds the `images -q` call. `delete_deployment` calls it before `stop_deployment` and gives the IDs to `_remove_images` after it. A failed lookup logs the same masked `Could not remove images` WARNING and gives no IDs, so `compose down` still runs. `_remove_images` with no IDs still calls `_image_ids` itself, so its direct callers keep their behavior. The tests model compose: `images -q` prints the ID only until `down` runs.
+
 ## Risks / Trade-offs
 
 - The raw stdout of `images -q` lives in a local variable. A later edit that logs it leaks a value. The docstrings of both `_run_streaming` methods say "never log it", and the tests assert on every log record of `_remove_images` (with a positive check that a masked line exists).

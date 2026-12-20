@@ -207,6 +207,10 @@ class DeploymentManager:
         deployment_dir = Path(ARCHI_DIR) / f"archi-{deployment_name}"
 
         if deployment_dir.exists():
+            # Compose lists only the images of containers that exist, so read
+            # the image IDs before compose down removes the containers.
+            image_ids = self._image_ids(deployment_dir) if remove_images else []
+
             # Stop deployment first
             try:
                 self.stop_deployment(deployment_dir)
@@ -216,7 +220,7 @@ class DeploymentManager:
             # Remove images if requested
             if remove_images:
                 try:
-                    self._remove_images(deployment_dir)
+                    self._remove_images(deployment_dir, image_ids)
                 except Exception as e:
                     logger.warning(f"Could not remove images: {e}")
 
@@ -256,41 +260,57 @@ class DeploymentManager:
         except Exception as e:
             raise ValueError(f"Could not read compose file: {e}")
 
-    def _remove_images(self, deployment_dir: Path) -> None:
+    def _image_ids(self, deployment_dir: Path) -> list[str]:
+        """Return the raw image IDs that ``images -q`` prints for the deployment.
+
+        Compose lists only the images of containers that exist, so call this
+        before ``compose down``. The IDs are raw (issue #872): use them only as
+        ``rmi`` arguments, and mask them in each log line. A failed lookup
+        gives no IDs.
+        """
+        compose_file = deployment_dir / "compose.yaml"
+        if not compose_file.exists():
+            return []
+        images_cmd = f"{self.compose_tool} -f {compose_file} images -q"
+        try:
+            stdout, _, exit_code = self._run_streaming(
+                images_cmd, cwd=deployment_dir, raw_stdout=True
+            )
+        except Exception as e:
+            logger.warning(f"Could not remove images: {self._mask(str(e))}")
+            return []
+        if exit_code != 0:
+            return []
+        return [line.strip() for line in stdout.splitlines() if line.strip()]
+
+    def _remove_images(
+        self, deployment_dir: Path, image_ids: list[str] | None = None
+    ) -> None:
         """Remove images associated with the deployment
 
         ``rmi`` gets the raw image IDs of ``images -q``, because a secret value
         inside an ID would otherwise turn the argument into ``[REDACTED]``
-        (issue #872). Each log line shows the ID masked.
+        (issue #872). Each log line shows the ID masked. With no
+        ``image_ids``, the IDs come from ``_image_ids`` now, which finds none
+        after ``compose down``.
         """
-        compose_file = deployment_dir / "compose.yaml"
-        if not compose_file.exists():
-            return
-
-        # Get list of images
-        images_cmd = f"{self.compose_tool} -f {compose_file} images -q"
+        if image_ids is None:
+            image_ids = self._image_ids(deployment_dir)
         try:
-            stdout, stderr, exit_code = self._run_streaming(
-                images_cmd, cwd=deployment_dir, raw_stdout=True
-            )
-            if exit_code == 0 and stdout.strip():
-                # Remove images
-                tool = "podman" if self.use_podman else "docker"
-                for image_id in stdout.strip().split("\n"):
-                    image_id = image_id.strip()
-                    if not image_id:
-                        continue
-                    remove_cmd = f"{tool} rmi {image_id}"
-                    _, rmi_stderr, rmi_exit_code = self._run_streaming(
-                        remove_cmd, cwd=deployment_dir
+            # Remove images
+            tool = "podman" if self.use_podman else "docker"
+            for image_id in image_ids:
+                remove_cmd = f"{tool} rmi {image_id}"
+                _, rmi_stderr, rmi_exit_code = self._run_streaming(
+                    remove_cmd, cwd=deployment_dir
+                )
+                masked_id = self._mask(image_id)
+                if rmi_exit_code != 0:
+                    logger.warning(
+                        f"Could not remove image {masked_id} "
+                        f"(exit code {rmi_exit_code}): {rmi_stderr.strip()}"
                     )
-                    masked_id = self._mask(image_id)
-                    if rmi_exit_code != 0:
-                        logger.warning(
-                            f"Could not remove image {masked_id} "
-                            f"(exit code {rmi_exit_code}): {rmi_stderr.strip()}"
-                        )
-                    else:
-                        logger.info(f"Removing image with id: {masked_id}")
+                else:
+                    logger.info(f"Removing image with id: {masked_id}")
         except Exception as e:
             logger.warning(f"Could not remove images: {self._mask(str(e))}")

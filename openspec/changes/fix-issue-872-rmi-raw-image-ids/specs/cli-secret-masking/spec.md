@@ -3,7 +3,18 @@
 ### Requirement: Image removal SHALL use the raw image IDs and SHALL log only masked text
 `DeploymentManager._remove_images` MUST pass each raw, stripped image ID that `compose images -q` prints to `docker rmi` or `podman rmi`, also when a known secret value occurs inside the ID. It MUST skip a blank line. Every log line of `_remove_images`, and every log line that `CommandRunner` writes for these commands, MUST hold only masked text. A non-zero exit of an `rmi` command MUST give exactly one WARNING that names the masked image ID, the exit code and the masked stderr, and no `Removing image with id` line for that ID.
 
-`CommandRunner.run_streaming` and `DeploymentManager._run_streaming` MUST return masked stdout unless the caller passes `raw_stdout=True`. With `raw_stdout=True` they MUST still mask the returned stderr and every log line. A caller other than the `images -q` call of `_remove_images` MUST NOT pass `raw_stdout=True`.
+`CommandRunner.run_streaming` and `DeploymentManager._run_streaming` MUST return masked stdout unless the caller passes `raw_stdout=True`. With `raw_stdout=True` they MUST still mask the returned stderr and every log line. A caller other than the `images -q` call (`DeploymentManager._image_ids`) MUST NOT pass `raw_stdout=True`.
+
+`DeploymentManager.delete_deployment` with `remove_images=True` MUST run `images -q` before `compose down`, because compose lists only the images of containers that exist. It MUST give those IDs to `rmi` after `compose down`. A failed `images -q` MUST NOT stop `compose down` from running.
+
+#### Scenario: delete reads the image IDs before compose down
+- **WHEN** `delete_deployment` runs with `remove_images=True`, and `images -q` prints `sha256:0123456789abcdef` only while the container exists
+- **THEN** the commands that run are `images -q`, then `down`, then `docker rmi sha256:0123456789abcdef`
+
+#### Scenario: the image lookup fails
+- **WHEN** `delete_deployment` runs with `remove_images=True`, and `images -q` exits 1 or raises an exception that quotes the ID
+- **THEN** `down` still runs, and no `rmi` runs
+- **AND** an exception gives the only WARNING, `Could not remove images: ` followed by the exception text with the value masked
 
 #### Scenario: an image ID holds a known value
 - **WHEN** a manager with the secret value `0123456789ab` removes the images of a deployment, and `images -q` prints `sha256:0123456789abcdef`, a blank line, and `sha256:fedcba9876543210`
