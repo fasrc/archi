@@ -40,6 +40,10 @@ After the patch, the manager that `delete` builds at `:471` is not used on any p
 
 `docs/docs/cli_reference.md:103` says `--list` lists all deployments, and `### archi list-deployments` (`:191`) says it lists all existing deployments. Both are true after the patch. The issue's plan has no docs step.
 
+### D6. The list goes to stdout with `click.echo` (PR #876 review, 2026-12-20)
+
+The `--list` branch wrote the list with `logger.info`. The CLI log handler writes to stderr with an `[archi] ` prefix, and at `--verbosity 2` it drops INFO lines. Measured on `cc8eeaa7` with two deployments: the default run gave an empty stdout and the list on stderr; `--verbosity 2` gave an empty stdout and an empty stderr, exit 0. The list is the result of the command, so it now goes to stdout with `click.echo`, as `archi list-deployments` does. Before #869 `--list` always failed, so no caller depends on the old stream. The test `test_delete_list_prints_to_stdout_at_any_verbosity` reads `result.stdout` with `mix_stderr=False`.
+
 ## Risks / Trade-offs
 
 - `delete --list` and `archi list-deployments` can name a deployment differently: for the directory `archi-archi-dev`, `delete --list` prints `archi-dev` (the name that `--name` accepts) and `list-deployments` prints `dev` (Observation O2). The issue requires the `list-deployments` output to stay the same, so this change does not fix it.

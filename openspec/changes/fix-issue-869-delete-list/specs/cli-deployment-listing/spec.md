@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: archi delete SHALL list the deployments without a DeploymentManager list method
-`archi delete --list` MUST exit 0. It MUST print `Available deployments:` and then one line `  - <name>` for each deployment, sorted by name, or `No deployments found` when there is no deployment. A deployment is a directory under the `ARCHI_DIR` directory whose name starts with `archi-`. A missing `ARCHI_DIR` directory holds no deployments. The command MUST NOT call a `list_deployments` method of `DeploymentManager`.
+`archi delete --list` MUST exit 0. At every `--verbosity`, it MUST print to stdout (not through the logger) `Available deployments:` and then one line `  - <name>` for each deployment, sorted by name, or `No deployments found` when there is no deployment. A deployment is a directory under the `ARCHI_DIR` directory whose name starts with `archi-`. A missing `ARCHI_DIR` directory holds no deployments. The command MUST NOT call a `list_deployments` method of `DeploymentManager`.
 
 `archi delete` with no `--name` MUST exit non-zero with the message `Please provide a deployment name using --name.`. When there are deployments, the message MUST name them, sorted and joined with `, `, after `Available deployments: `. When there is none, it MUST say `No deployments found. Use 'archi create' to create one.`.
 
@@ -14,6 +14,11 @@
 #### Scenario: no deployment
 - **WHEN** the `ARCHI_DIR` directory is empty or does not exist, and `archi delete --list` runs
 - **THEN** the command exits 0 and prints `No deployments found`
+
+#### Scenario: the list goes to stdout at any verbosity
+- **WHEN** `ARCHI_DIR` holds `archi-beta` and `archi-alpha`, and `archi delete --list --verbosity 2` runs
+- **THEN** the command exits 0 and its stdout is exactly `Available deployments:`, `  - alpha` and `  - beta`, one on each line
+- **AND** with no deployment, its stdout is exactly `No deployments found`
 
 #### Scenario: no name, two deployments
 - **WHEN** `ARCHI_DIR` holds `archi-beta` and `archi-alpha`, and `archi delete` runs with no `--name`

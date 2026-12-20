@@ -470,15 +470,16 @@ def delete(
         # We don't know which tool was used to create it, so try to detect from files
         deployment_manager = DeploymentManager(use_podman=podman)  # Will try both tools
 
-        # Handle list option
+        # Handle list option. The list is the result of the command, so it goes
+        # to stdout at every verbosity, as in `archi list-deployments`.
         if list_deployments:
             deployments = _deployment_names()
             if deployments:
-                logger.info("Available deployments:")
+                click.echo("Available deployments:")
                 for deployment in deployments:
-                    logger.info(f"  - {deployment}")
+                    click.echo(f"  - {deployment}")
             else:
-                logger.info("No deployments found")
+                click.echo("No deployments found")
             return
 
         # Validate name is provided

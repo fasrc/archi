@@ -158,3 +158,29 @@ def test_list_deployments_output_is_unchanged(archi_home):
     lines = result.output.splitlines()
     assert lines[0] == "Existing deployments:", lines
     assert sorted(lines[1:]) == ["  alpha", "  beta (incomplete)"], lines
+
+
+@pytest.mark.parametrize(
+    ("names", "expected"),
+    [
+        (["beta", "alpha"], "Available deployments:\n  - alpha\n  - beta\n"),
+        ([], "No deployments found\n"),
+    ],
+    ids=["two-deployments", "no-deployment"],
+)
+@pytest.mark.parametrize(
+    "verbosity", [[], ["--verbosity", "2"]], ids=["default", "verbosity-2"]
+)
+def test_delete_list_prints_to_stdout_at_any_verbosity(
+    archi_home, names, expected, verbosity
+):
+    # The list is the result of the command, as for `archi list-deployments`,
+    # so it goes to stdout and not through the logger (PR #876 review). At
+    # verbosity 2 the logger drops INFO lines.
+    archi_home.mkdir(parents=True, exist_ok=True)
+    _add_deployments(archi_home, names)
+
+    result = CliRunner(mix_stderr=False).invoke(cli_main.delete, ["--list", *verbosity])
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout == expected
