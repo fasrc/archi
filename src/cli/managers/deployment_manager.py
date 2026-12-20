@@ -266,20 +266,24 @@ class DeploymentManager:
         Compose lists only the images of containers that exist, so call this
         before ``compose down``. The IDs are raw (issue #872): use them only as
         ``rmi`` arguments, and mask them in each log line. A failed lookup
-        gives no IDs.
+        gives no IDs and a masked WARNING.
         """
         compose_file = deployment_dir / "compose.yaml"
         if not compose_file.exists():
             return []
         images_cmd = f"{self.compose_tool} -f {compose_file} images -q"
         try:
-            stdout, _, exit_code = self._run_streaming(
+            stdout, stderr, exit_code = self._run_streaming(
                 images_cmd, cwd=deployment_dir, raw_stdout=True
             )
         except Exception as e:
             logger.warning(f"Could not remove images: {self._mask(str(e))}")
             return []
         if exit_code != 0:
+            # stderr is masked; only stdout is raw.
+            logger.warning(
+                f"Could not list images (exit code {exit_code}): {stderr.strip()}"
+            )
             return []
         return [line.strip() for line in stdout.splitlines() if line.strip()]
 

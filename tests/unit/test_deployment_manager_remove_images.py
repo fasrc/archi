@@ -178,19 +178,21 @@ def _patch_compose(monkeypatch, *, images_exit_code=0, images_error=None):
 
     def _run_streaming(command, cwd=None, *, redact=(), raw_stdout=False):
         calls.append(command)
-        stdout, exit_code = "", 0
+        stdout, stderr, exit_code = "", "", 0
         if command.endswith(" images -q"):
             if images_error is not None:
                 raise images_error
             stdout = "".join(f"{image_id}\n" for image_id in containers)
             exit_code = images_exit_code
+            if exit_code:
+                stderr = f"Error: lookup failed for {IMAGE_ID}\n"
         elif command.endswith(" down"):
             containers.clear()
         else:
             stdout = f"Deleted: {IMAGE_ID}\n"
         if not raw_stdout:
             stdout = mask_secret_values(stdout, redact)
-        return stdout, "", exit_code
+        return stdout, mask_secret_values(stderr, redact), exit_code
 
     monkeypatch.setattr(CommandRunner, "run_streaming", staticmethod(_run_streaming))
     return calls
@@ -214,7 +216,14 @@ def test_delete_reads_the_image_ids_before_compose_down(deployment_dir, monkeypa
 @pytest.mark.parametrize(
     ("images_exit_code", "images_error", "warnings"),
     [
-        (1, None, []),
+        (
+            1,
+            None,
+            [
+                "Could not list images (exit code 1): "
+                f"Error: lookup failed for {MASKED_ID}"
+            ],
+        ),
         (
             0,
             RuntimeError(f"images failed for {IMAGE_ID}"),

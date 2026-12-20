@@ -5,7 +5,7 @@
 
 `CommandRunner.run_streaming` and `DeploymentManager._run_streaming` MUST return masked stdout unless the caller passes `raw_stdout=True`. With `raw_stdout=True` they MUST still mask the returned stderr and every log line. A caller other than the `images -q` call (`DeploymentManager._image_ids`) MUST NOT pass `raw_stdout=True`.
 
-`DeploymentManager.delete_deployment` with `remove_images=True` MUST run `images -q` before `compose down`, because compose lists only the images of containers that exist. It MUST give those IDs to `rmi` after `compose down`. A failed `images -q` MUST NOT stop `compose down` from running.
+`DeploymentManager.delete_deployment` with `remove_images=True` MUST run `images -q` before `compose down`, because compose lists only the images of containers that exist. It MUST give those IDs to `rmi` after `compose down`. A failed `images -q` MUST NOT stop `compose down` from running, and MUST give one WARNING with masked text.
 
 #### Scenario: delete reads the image IDs before compose down
 - **WHEN** `delete_deployment` runs with `remove_images=True`, and `images -q` prints `sha256:0123456789abcdef` only while the container exists
@@ -14,6 +14,7 @@
 #### Scenario: the image lookup fails
 - **WHEN** `delete_deployment` runs with `remove_images=True`, and `images -q` exits 1 or raises an exception that quotes the ID
 - **THEN** `down` still runs, and no `rmi` runs
+- **AND** an exit code of 1 with stderr `Error: lookup failed for sha256:0123456789abcdef` gives the only WARNING, `Could not list images (exit code 1): Error: lookup failed for sha256:[REDACTED]cdef`
 - **AND** an exception gives the only WARNING, `Could not remove images: ` followed by the exception text with the value masked
 
 #### Scenario: an image ID holds a known value
