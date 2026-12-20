@@ -118,3 +118,35 @@ def test_restart_masks_the_name_that_compose_quotes(archi_home, monkeypatch):
     assert "word12345678" not in str(error)
     assert "word12345678" not in error.stderr
     assert f'The \\"{REDACTED}\\" variable is not set' in error.stderr
+
+
+@pytest.mark.parametrize(
+    ("first_line", "text", "forms"),
+    [
+        (
+            "B=pa$word12345678",
+            'The "word12345678" variable is not set. Defaulting to a blank string.',
+            ("word12345678",),
+        ),
+        (
+            "B=first${bad tail12345",
+            'failed to read .env: Invalid template: "first${bad tail12345"',
+            ("first${bad tail12345", "tail12345"),
+        ),
+    ],
+    ids=["compose-warning", "invalid-template"],
+)
+def test_an_overridden_assignment_is_masked_too(tmp_path, first_line, text, forms):
+    # Compose reads every assignment, also one that a later line for the same
+    # key replaces. For each first line here, Docker Compose 5.6.1 printed the
+    # text above (PR #877 review), but python-dotenv returns only the last value.
+    values = deployment_secret_values(
+        _deployment(tmp_path, f"{first_line}\nB=secondvalue99999\n")
+    )
+
+    masked = mask_secret_values(text, values)
+
+    for form in forms:
+        assert form not in masked, masked
+    assert REDACTED in masked
+    assert "secondvalue99999" in values

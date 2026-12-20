@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Iterable, Optional, Tuple
 
 from dotenv import dotenv_values
+from dotenv.main import DotEnv
 
 from src.utils.logging import get_logger
 
@@ -112,9 +113,13 @@ def deployment_secret_values(deployment_dir: Path) -> Tuple[str, ...]:
     env_file = deployment_dir / ".env"
     try:
         if env_file.is_file():
+            # Compose reads every assignment, also one that a later line for
+            # the same key replaces, so keep the literal value of each line.
+            # The encoding is the dotenv_values default.
+            literal = DotEnv(env_file, interpolate=False, encoding="utf-8")
             env_values = [
                 *dotenv_values(env_file).values(),
-                *dotenv_values(env_file, interpolate=False).values(),
+                *(value for _, value in literal.parse()),
             ]
             values.extend(env_values)
             values.extend(_compose_variable_names(env_values))
