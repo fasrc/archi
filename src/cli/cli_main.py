@@ -461,7 +461,6 @@ def delete(
     """
 
     setup_cli_logging(verbosity=verbosity)
-    logger = get_logger(__name__)
     # Set before the try, so that the except block also works for a failure
     # that occurs before the deployment name is known (issue #864).
     secret_values = ()
