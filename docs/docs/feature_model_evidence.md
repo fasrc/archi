@@ -70,17 +70,22 @@ passage cut at 1,200 characters, and holds the whole reply of one search under 8
 `src/archi/pipelines/agents/tools/retriever.py` (`create_retriever_tool`), not config.
 
 Offline, the default text supports 0.53 of the reference answers' claims; the 5 whole parent blocks
-support 0.79.
+support 0.79. In between, support follows the amount of text shown around the match, with
+diminishing returns (about 0.68 at 15,000 characters, 0.73 at 21,000, 0.75 at 26,000), and it does
+not matter whether the text is cut by headings or by a plain window
+([#873](https://github.com/fasrc/archi/issues/873)).
 
 | Feature | Gemma 4 26B | Gemma 4 31B | Llama 4 Scout | Mistral Large 3 | Qwen 3.6 | Cost | Evidence |
 |---|---|---|---|---|---|---|---|
-| **Whole parent block** for each of the 5 results | **Confirmed.** Coverage +0.09, then +0.13 (0.50 → 0.63) | **Confirmed.** +0.12, then +0.14 (0.49 → 0.63) | No effect (+0.06, then −0.03) | No effect (−0.01, +0.02) | Not tested. Likely unaffordable: three such results exceed a 32,768-token window | 3× input tokens, about +1 s, no extra call | [#867](https://github.com/fasrc/archi/issues/867) |
+| **Whole parent block** for each of the 5 results | **Confirmed.** Coverage +0.09, +0.13, +0.11 in three runs (about 0.50 → 0.61) | **Confirmed.** +0.12, +0.14, +0.16 in three runs (about 0.48 → 0.62) | No effect (+0.06, then −0.03) | No effect (−0.01, +0.02) | Not tested. Likely unaffordable: three such results exceed a 32,768-token window | 3× input tokens, about +1 s, no extra call | [#867](https://github.com/fasrc/archi/issues/867), [#873](https://github.com/fasrc/archi/issues/873) |
+| **Window of text centred on the match**, 6,000 characters per result | Suggestive. +0.09; not better than the whole block | Supported. +0.15; not better than the whole block | Not tested | Not tested | Not tested | 2.7× input tokens (11 % fewer than whole blocks) | [#873](https://github.com/fasrc/archi/issues/873) |
+| **Window centred on the match**, 3,000 characters per result | Suggestive. +0.04 | Supported. +0.10 | Not tested | Not tested | Not tested | 1.7× input tokens; about half the whole-block gain | [#873](https://github.com/fasrc/archi/issues/873) |
 | **Wider candidate pool** (80, default 20) with 10 uncut passages | Supported. +0.07; +0.18 on hard | Suggestive. +0.05 | Suggestive. +0.05; +0.11 on hard | No effect | Not tested | 2× input tokens, about +6 s (slower search) | [#867](https://github.com/fasrc/archi/issues/867) |
 | **Matched passage not cut** at 1,200 characters | No effect on coverage; faithfulness up for all four (pooled +0.07) | same | same | same | Not tested | +20 % input tokens | [#867](https://github.com/fasrc/archi/issues/867) |
 | **`num_documents_to_retrieve: 8`** with the tool as coded | **Hurts what is shown**: shown-text support 0.53 → 0.40. Each passage shrinks from 1,200 to about 850 characters to fit the ceiling. No live run. | same | same | same | Source accuracy 0.88 → 0.96 on the golden set, but measured in 2026-09 **before** the tool showed every result | none | [#867](https://github.com/fasrc/archi/issues/867), [#498](https://github.com/fasrc/archi/issues/498) |
 | More passages from the default pool of 20 (8, 10 or all, each at 1,200) | No effect on the hard questions offline | same | same | same | Not tested | more tokens | [#867](https://github.com/fasrc/archi/issues/867) |
 | Show the matched passage of every result (was: first 800 characters of the block, 4 of 5 results) | Not tested | Not tested | Not tested | Not tested | **Confirmed** with [#669](https://github.com/fasrc/archi/issues/669): faithfulness +0.089, golden set. This is the current default. | none | [#672](https://github.com/fasrc/archi/issues/672) |
-| Heading-based section around the match | Not tested | Not tested | Not tested | Not tested | Not tested | | [#873](https://github.com/fasrc/archi/issues/873) |
+| Heading-based section around the match | **No effect beyond a plain window of the same size** (offline: 0.73 by heading against 0.73 by window at about 21,000 characters; whole block 0.79 at 31,000). Not run live. | same | same | same | Not tested | needs the page text at answer time, and a cap: sections range from a few hundred to 229,000 characters | [#873](https://github.com/fasrc/archi/issues/873) |
 
 ## Features that make the model search again
 
@@ -114,7 +119,7 @@ model.**
 |---|---|---|
 | Parent-and-child chunking with reranking (default) | Confirmed. About +19 % on RAGAS in the original A/B | ADR 0003, PR #31 |
 | Reranker on or off | Open. 45 % of latency for no measurable context-precision effect in one campaign arm | [#497](https://github.com/fasrc/archi/issues/497) |
-| Heading-based chunking (`chunking.strategy: markdown`) | Hurts the retrieval scores (context precision 0.62 → 0.52, recall 0.87 → 0.72); in one exploratory run the answers carried more required facts (0.475 → 0.551), 37 % faster, with half the searches | [Feature-matrix results](feature_matrix_results_2026_09.md), section 3.8; [#490](https://github.com/fasrc/archi/issues/490) |
+| Heading-based chunking (`chunking.strategy: markdown`) | Hurts the retrieval scores (context precision 0.62 → 0.52, recall 0.87 → 0.72); in one exploratory run the answers carried more required facts (0.475 → 0.551), 37 % faster, with half the searches. [#873](https://github.com/fasrc/archi/issues/873) found no reason to re-chunk on headings for what the model is shown | [Feature-matrix results](feature_matrix_results_2026_09.md), section 3.8; [#490](https://github.com/fasrc/archi/issues/490) |
 | Forced first search (`force_initial_retrieval`, default on) | Kept on. Llama 4 Scout is usable only with it: unprompted, it writes its tool call as prose | [#841](https://github.com/fasrc/archi/issues/841) |
 
 See [Feature-Matrix Results (2026-09)](feature_matrix_results_2026_09.md) for the full campaign.
@@ -151,8 +156,9 @@ When judging such a feature, measure shown-text support and answer coverage as w
 1. Find the model's kind in [The two kinds of model](#the-two-kinds-of-model). If it is not
    listed, run the pilot set unchanged and count its own tool calls per question.
 2. Read every row for that model. "Not tested" means exactly that.
-3. For a one-search model with a large window, the confirmed lever is the whole parent block. For
-   a small-window model that follows up, leave the search reply small.
+3. For a one-search model with a large window, the confirmed lever is the whole parent block. If
+   its token cost is too high, a smaller amount of text centred on the match gives a smaller gain
+   in proportion. For a small-window model that follows up, leave the search reply small.
 4. Compare models with the same settings on both sides. If one model is given a larger search
    reply, run the reference model the same way before comparing.
 
