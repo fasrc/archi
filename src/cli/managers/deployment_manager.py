@@ -33,13 +33,20 @@ class DeploymentManager:
         # every DeploymentError message and .stderr.
         self.secret_values = secret_values_to_mask(secret_values)
 
-    def _run_streaming(self, command: str, cwd: Path) -> Tuple[str, str, int]:
-        """Run a compose command and return its output with secret values masked."""
+    def _run_streaming(
+        self, command: str, cwd: Path, *, raw_stdout: bool = False
+    ) -> Tuple[str, str, int]:
+        """Run a compose command and return its output with secret values masked.
+
+        With ``raw_stdout=True`` the returned stdout is not masked, for use as a
+        command argument only (issue #872); never log it. The log lines and the
+        returned stderr are still masked.
+        """
         stdout, stderr, exit_code = CommandRunner.run_streaming(
-            command, cwd=cwd, redact=self.secret_values
+            command, cwd=cwd, redact=self.secret_values, raw_stdout=raw_stdout
         )
         return (
-            self._mask(stdout),
+            stdout if raw_stdout else self._mask(stdout),
             self._mask(stderr),
             exit_code,
         )
@@ -250,7 +257,12 @@ class DeploymentManager:
             raise ValueError(f"Could not read compose file: {e}")
 
     def _remove_images(self, deployment_dir: Path) -> None:
-        """Remove images associated with the deployment"""
+        """Remove images associated with the deployment
+
+        ``rmi`` gets the raw image IDs of ``images -q``, because a secret value
+        inside an ID would otherwise turn the argument into ``[REDACTED]``
+        (issue #872). Each log line shows the ID masked.
+        """
         compose_file = deployment_dir / "compose.yaml"
         if not compose_file.exists():
             return
@@ -259,15 +271,26 @@ class DeploymentManager:
         images_cmd = f"{self.compose_tool} -f {compose_file} images -q"
         try:
             stdout, stderr, exit_code = self._run_streaming(
-                images_cmd, cwd=deployment_dir
+                images_cmd, cwd=deployment_dir, raw_stdout=True
             )
             if exit_code == 0 and stdout.strip():
                 # Remove images
                 tool = "podman" if self.use_podman else "docker"
                 for image_id in stdout.strip().split("\n"):
-                    if image_id.strip():
-                        remove_cmd = f"{tool} rmi {image_id.strip()}"
-                        self._run_streaming(remove_cmd, cwd=deployment_dir)
-                        logger.info(f"Removing image with id: {image_id}")
+                    image_id = image_id.strip()
+                    if not image_id:
+                        continue
+                    remove_cmd = f"{tool} rmi {image_id}"
+                    _, rmi_stderr, rmi_exit_code = self._run_streaming(
+                        remove_cmd, cwd=deployment_dir
+                    )
+                    masked_id = self._mask(image_id)
+                    if rmi_exit_code != 0:
+                        logger.warning(
+                            f"Could not remove image {masked_id} "
+                            f"(exit code {rmi_exit_code}): {rmi_stderr.strip()}"
+                        )
+                    else:
+                        logger.info(f"Removing image with id: {masked_id}")
         except Exception as e:
-            logger.warning(f"Could not remove images: {e}")
+            logger.warning(f"Could not remove images: {self._mask(str(e))}")

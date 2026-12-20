@@ -48,13 +48,20 @@ class CommandRunner:
 
     @staticmethod
     def run_streaming(
-        command_str: str, cwd: Path = None, *, redact: Iterable[str] = ()
+        command_str: str,
+        cwd: Path = None,
+        *,
+        redact: Iterable[str] = (),
+        raw_stdout: bool = False,
     ) -> Tuple[str, str, int]:
         """Run command with real-time output streaming and proper exit code handling
 
         Each value in ``redact`` is masked in the logged command, in each logged
         output line, and in the returned stdout and stderr (see
-        ``mask_secret_values``).
+        ``mask_secret_values``). With ``raw_stdout=True`` the returned stdout is
+        not masked, for a caller that uses it only as a command argument (issue
+        #872); the log lines and the returned stderr are still masked. Never log
+        or print that raw stdout.
         """
         redact = secret_values_to_mask(redact)
         posix = os.name == "posix"
@@ -120,7 +127,9 @@ class CommandRunner:
             stderr_thread.join(timeout=1.0)
             raise
 
-        stdout_text = mask_secret_values("".join(stdout_lines), redact)
+        stdout_text = "".join(stdout_lines)
+        if not raw_stdout:
+            stdout_text = mask_secret_values(stdout_text, redact)
         stderr_text = mask_secret_values("".join(stderr_lines), redact)
 
         logger.debug(f"Command completed with exit code: {exit_code}")

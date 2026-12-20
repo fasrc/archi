@@ -46,7 +46,7 @@
 
 ## 1. Raw image IDs for rmi, masked log lines
 
-- [ ] 1.1 Red then green for `_remove_images` and both runners, in ONE commit (design D1-D4).
+- [x] 1.1 Red then green for `_remove_images` and both runners, in ONE commit (design D1-D4).
       Check the SHA-256 sum of the patch against "Measured". The patch is
       `openspec/changes/fix-issue-872-rmi-raw-image-ids/patches/A-rmi-raw-image-ids.diff`
       (call it `<patch>` below).
