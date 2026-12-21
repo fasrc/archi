@@ -16,5 +16,5 @@
 
 - [x] 3.1 `bash scripts/gate.sh` passes
 - [ ] 3.2 Draft PR to `fasrc/archi:dev` referencing #883 and #867
-- [ ] 3.3 Two Gemma 4 standard arms run from the branch on the 35 questions; input tokens at least double
-- [ ] 3.4 Judge bundles staged; results and PR link posted on #883
+- [x] 3.3 Two Gemma 4 standard arms run from the branch on the 35 questions; input tokens at least double
+- [x] 3.4 Judge bundles staged and scored; results in the evidence page (PR link posted on #883 with the PR)

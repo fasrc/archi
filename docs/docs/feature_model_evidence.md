@@ -90,8 +90,10 @@ not matter whether the text is cut by headings or by a plain window
 **How to turn whole parent blocks on.** Set `services.chat_app.forced_retrieval_whole_blocks: true`
 ([#883](https://github.com/fasrc/archi/issues/883)). It applies to the forced first search only; a search the
 model makes itself still shows 1,200-character passages. It is off unless declared. The numbers in the table
-came from an experiment that showed whole blocks on every search, so a deployment using the setting may see a
-slightly smaller gain; the standard-arm result will be added here when it is scored.
+came from an experiment that showed whole blocks on every search. Run as standard benchmark arms with the
+setting (2026-12-21, 35 questions, pinned judge), Gemma 4 26B went from 0.489 to 0.601 coverage (+0.111 ± 0.051)
+and Gemma 4 31B from 0.479 to 0.618 (+0.138 ± 0.050), level with Qwen 3.6 on the V100s (0.608). Faithfulness
+held (0.819 and 0.763). Input tokens rose from about 3,200 to about 9,800 per question with no slowdown.
 
 ## Features that make the model search again
 
