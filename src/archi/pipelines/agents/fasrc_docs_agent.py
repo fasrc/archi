@@ -246,7 +246,18 @@ class FASRCDocsAgent(MessageContentMixin, BaseReActAgent):
             name="search_vectorstore_hybrid",
             description=hybrid_description,
             store_docs=self._store_documents,
+            whole_blocks=self._forced_retrieval_whole_blocks(),
         )
+
+    def _forced_retrieval_whole_blocks(self) -> bool:
+        """Whether the forced first search shows whole parent blocks (#883).
+
+        Read from ``services.chat_app.forced_retrieval_whole_blocks``; off unless
+        that key is exactly ``true``. The model's own search tool is not affected.
+        """
+        config = getattr(self, "config", None) or {}
+        chat_app = config.get("services", {}).get("chat_app", {}) or {}
+        return chat_app.get("forced_retrieval_whole_blocks") is True
 
     def _inject_forced_retrieval(
         self, messages: List[BaseMessage]

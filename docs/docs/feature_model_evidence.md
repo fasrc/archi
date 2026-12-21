@@ -87,6 +87,12 @@ not matter whether the text is cut by headings or by a plain window
 | Show the matched passage of every result (was: first 800 characters of the block, 4 of 5 results) | Not tested | Not tested | Not tested | Not tested | **Confirmed** with [#669](https://github.com/fasrc/archi/issues/669): faithfulness +0.089, golden set. This is the current default. | none | [#672](https://github.com/fasrc/archi/issues/672) |
 | Heading-based section around the match | **No effect beyond a plain window of the same size** (offline: 0.73 by heading against 0.73 by window at about 21,000 characters; whole block 0.79 at 31,000). Not run live. | same | same | same | Not tested | needs the page text at answer time, and a cap: sections range from a few hundred to 229,000 characters | [#873](https://github.com/fasrc/archi/issues/873) |
 
+**How to turn whole parent blocks on.** Set `services.chat_app.forced_retrieval_whole_blocks: true`
+([#883](https://github.com/fasrc/archi/issues/883)). It applies to the forced first search only; a search the
+model makes itself still shows 1,200-character passages. It is off unless declared. The numbers in the table
+came from an experiment that showed whole blocks on every search, so a deployment using the setting may see a
+slightly smaller gain; the standard-arm result will be added here when it is scored.
+
 ## Features that make the model search again
 
 | Feature | Gemma 4 26B | Gemma 4 31B | Llama 4 Scout | Mistral Large 3 | Cost | Evidence |
