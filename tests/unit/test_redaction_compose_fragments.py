@@ -234,13 +234,45 @@ def test_a_colon_line_that_compose_rejects_is_masked_in_its_error(tmp_path):
             ("http://user:pass12345678@host",),
         ),
         ("# NOTE: commentvalue123\n", ()),
+        (
+            'B="first-line-abc\nlabel: sample12345"\n',
+            (
+                "first-line-abc\nlabel: sample12345",
+                "label: sample12345",
+                "first-line-abc",
+            ),
+        ),
     ],
-    ids=["colon-inside-an-equals-line", "colon-inside-a-comment"],
+    ids=[
+        "colon-inside-an-equals-line",
+        "colon-inside-a-comment",
+        "colon-inside-a-multi-line-equals-value",
+    ],
 )
 def test_a_colon_that_starts_no_assignment_adds_no_value(tmp_path, env_text, expected):
     values = deployment_secret_values(_deployment(tmp_path, env_text))
 
     assert values == expected
+
+
+def test_a_colon_line_inside_a_multi_line_colon_value_is_masked(tmp_path):
+    # Docker Compose 5.6.1 read this value with its second line unchanged and
+    # printed it so in `docker compose config` (PR #885 review). Only the first
+    # line starts an assignment, so only its colon reads as `=`.
+    env_text = 'B: "first-line-abc\nlabel: sample12345\nlast-line-xyz"\n'
+    compose_config = (
+        "      S: |-\n"
+        "        first-line-abc\n"
+        "        label: sample12345\n"
+        "        last-line-xyz\n"
+    )
+
+    values = deployment_secret_values(_deployment(tmp_path, env_text))
+
+    masked = mask_secret_values(compose_config, values)
+    assert "first-line-abc\nlabel: sample12345\nlast-line-xyz" in values
+    assert "sample12345" not in masked, masked
+    assert not [value for value in values if "label=" in value], values
 
 
 def test_restart_masks_the_name_from_a_colon_line(archi_home, monkeypatch):
