@@ -102,6 +102,7 @@ def _format_documents_for_llm(
     max_documents: int,
     max_chars: int,
     max_result_chars: Optional[int] = None,
+    whole_blocks: bool = False,
 ) -> str:
     """Render retrieved documents into a compact string.
 
@@ -110,6 +111,9 @@ def _format_documents_for_llm(
     document's fair share of that ceiling after the headers, separators and
     ``...`` markers (floored at ``_MIN_BODY_CHARS``), so every rendered document
     fits rather than the whole-result clamp cutting the last ones.
+
+    With ``whole_blocks`` each body is the document's whole ``page_content`` (the
+    parent block the match came from), with neither limit applied (#883).
     """
     if not docs:
         return "No documents found in the knowledge base for this query."
@@ -134,7 +138,14 @@ def _format_documents_for_llm(
             f"Score: {score:.4f}" if isinstance(score, (float, int)) else "Score: n/a"
         )
         heads.append(f"{header}\n{footer}\n")
-        bodies.append(_matched_text(doc).strip())
+        bodies.append(
+            (doc.page_content if whole_blocks else _matched_text(doc)).strip()
+        )
+
+    if whole_blocks:
+        return _SNIPPET_SEPARATOR.join(
+            f"{head}{text}" for head, text in zip(heads, bodies)
+        )
 
     limit = max_chars
     # A ceiling <= 0 means "no ceiling", as in ``clamp_result``.
@@ -165,6 +176,11 @@ def _format_documents_for_llm(
 # 1200 (~6.7k chars), 8 at ~850 each.
 DEFAULT_RETRIEVER_RESULT_CHARS = 8000
 
+# Ceiling on a whole-block result (#883). Five parent blocks of about 2,048 tokens
+# render at roughly 45k characters; this only stops a pathological block or header
+# from producing an unbounded result.
+WHOLE_BLOCK_RESULT_CHARS = 100_000
+
 
 def create_retriever_tool(
     retriever: BaseRetriever,
@@ -178,6 +194,7 @@ def create_retriever_tool(
     required_permission: Optional[str] = None,
     store_tool_input: Optional[Callable[[str, object], None]] = None,
     enforce_budget: Optional[Callable[[], Optional[str]]] = None,
+    whole_blocks: bool = False,
 ) -> Callable[[str], str]:
     """
     Wrap a `BaseRetriever` instance in a LangChain tool.
@@ -210,6 +227,9 @@ def create_retriever_tool(
             call. If it returns a non-empty string, the tool short-circuits and
             returns that string instead of retrieving (used to cap per-turn calls);
             returning None allows the call to proceed.
+        whole_blocks: Render each document's whole parent block in place of its
+            matched passage. ``max_chars`` and ``max_result_chars`` are not
+            applied; ``WHOLE_BLOCK_RESULT_CHARS`` bounds the result (#883).
     """
 
     tool_description = description or (
@@ -249,7 +269,9 @@ def create_retriever_tool(
             max_documents=max_documents,
             max_chars=max_chars,
             max_result_chars=max_result_chars,
+            whole_blocks=whole_blocks,
         )
-        return clamp_result(rendered, max_result_chars)
+        ceiling = WHOLE_BLOCK_RESULT_CHARS if whole_blocks else max_result_chars
+        return clamp_result(rendered, ceiling)
 
     return _retriever_tool

@@ -208,6 +208,10 @@ services:
     {% if services.chat_app.force_initial_retrieval is defined and services.chat_app.force_initial_retrieval is not none %}
     force_initial_retrieval: {{ services.chat_app.force_initial_retrieval | tojson }}
     {% endif %}
+    {#- #883: the forced first search shows whole parent blocks. Undeclared means off. #}
+    {% if services.chat_app.forced_retrieval_whole_blocks is defined and services.chat_app.forced_retrieval_whole_blocks is not none %}
+    forced_retrieval_whole_blocks: {{ services.chat_app.forced_retrieval_whole_blocks | tojson }}
+    {% endif %}
     {% if services.chat_app.tool_budgets is defined and services.chat_app.tool_budgets is not none %}
     tool_budgets: {{ services.chat_app.tool_budgets | tojson }}
     {% endif %}
