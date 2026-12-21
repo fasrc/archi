@@ -496,6 +496,43 @@ def test_changed_tool_calls_are_rebuilt_without_reasoning(monkeypatch):
     assert calls[1]["body"]["messages"][1]["content"] == [_tool_use("t9", query="x")]
 
 
+UNSIGNED_REASONING = {
+    "reasoningContent": {"reasoningText": {"text": "The user wants GPUs."}}
+}
+REDACTED_REASONING = {"reasoningContent": {"redactedContent": "b3BhcXVl"}}
+
+
+def _replay_of(monkeypatch, reasoning):
+    """The assistant turn sent back after a reply holding ``reasoning`` + a tool call."""
+    calls = _capture(
+        monkeypatch,
+        _reply([reasoning, _tool_use("t1")], stop="tool_use"),
+        _reply([{"text": "done"}]),
+    )
+    message = _model().bind_tools([SEARCH_TOOL]).invoke("q")
+    _model().bind_tools([SEARCH_TOOL]).invoke(
+        [
+            HumanMessage(content="q"),
+            message,
+            ToolMessage(content="r", tool_call_id="t1"),
+        ]
+    )
+    return calls[1]["body"]["messages"][1]["content"]
+
+
+def test_unsigned_reasoning_is_not_sent_back(monkeypatch):
+    # Nemotron 3 Super on Bedrock returns reasoning with no signature and answers a
+    # request that sends it back with HTTP 400 ("cannot contain reasoning content").
+    assert _replay_of(monkeypatch, UNSIGNED_REASONING) == [_tool_use("t1")]
+
+
+def test_redacted_reasoning_is_replayed_verbatim(monkeypatch):
+    assert _replay_of(monkeypatch, REDACTED_REASONING) == [
+        REDACTED_REASONING,
+        _tool_use("t1"),
+    ]
+
+
 def test_blocks_from_another_model_are_not_replayed(monkeypatch):
     message, calls = _reasoned_reply(monkeypatch)
     other = HuitBedrockConverseChat(model_id="other.model", api_key=KEY)

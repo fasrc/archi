@@ -2,6 +2,8 @@
 
 Archi uses a **provider-based architecture** for LLM access. Each provider wraps a specific LLM service and exposes a unified interface for model listing, connection validation, and chat model creation.
 
+Settings tuned for one answering model do not always suit another. Before switching a deployment to a different model, or turning a retrieval or agent feature on for it, read [Which features help which models](feature_model_evidence.md): it records what has been measured, for which models, and with what evidence.
+
 ## Provider Architecture
 
 All providers extend the `BaseProvider` abstract class and are registered in a global provider registry. The system supports six provider types:

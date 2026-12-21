@@ -30,6 +30,10 @@ from src.cli.source_registry import (
 )
 from src.cli.tools import sources_builder
 from src.cli.tools.config_seed import arm_divergence_refusal, seed_entry
+from src.cli.utils.deployment_name import (
+    display_deployment_name,
+    validate_deployment_name,
+)
 from src.cli.utils.helpers import *
 from src.cli.utils.helpers import (
     _infer_gpu_ids_from_compose,
@@ -67,7 +71,12 @@ def cli():
 
 @click.command()
 @click.option(
-    "--name", "-n", type=str, required=True, help="Name of the archi deployment"
+    "--name",
+    "-n",
+    type=str,
+    required=True,
+    callback=validate_deployment_name,
+    help="Name of the archi deployment",
 )
 @click.option(
     "--config",
@@ -409,7 +418,13 @@ def create(
 
 
 @click.command()
-@click.option("--name", "-n", type=str, help="Name of the archi deployment to delete")
+@click.option(
+    "--name",
+    "-n",
+    type=str,
+    callback=validate_deployment_name,
+    help="Name of the archi deployment to delete",
+)
 @click.option("--rmi", is_flag=True, help="Remove images (--rmi all)")
 @click.option("--rmv", is_flag=True, help="Remove volumes (--volumes)")
 @click.option(
@@ -461,28 +476,33 @@ def delete(
     """
 
     setup_cli_logging(verbosity=verbosity)
-    logger = get_logger(__name__)
+    # Set before the try, so that the except block also works for a failure
+    # that occurs before the deployment name is known (issue #864).
+    secret_values = ()
 
     try:
         # We don't know which tool was used to create it, so try to detect from files
         deployment_manager = DeploymentManager(use_podman=podman)  # Will try both tools
 
-        # Handle list option
+        # Handle list option. The list is the result of the command, so it goes
+        # to stdout at every verbosity, as in `archi list-deployments`.
         if list_deployments:
-            deployments = deployment_manager.list_deployments()
+            deployments = _deployment_names()
             if deployments:
-                logger.info("Available deployments:")
+                click.echo("Available deployments:")
                 for deployment in deployments:
-                    logger.info(f"  - {deployment}")
+                    click.echo(f"  - {display_deployment_name(deployment)}")
             else:
-                logger.info("No deployments found")
+                click.echo("No deployments found")
             return
 
         # Validate name is provided
         if not name:
-            available = deployment_manager.list_deployments()
+            available = _deployment_names()
             if available:
-                available_str = ", ".join(available)
+                available_str = ", ".join(
+                    display_deployment_name(name) for name in available
+                )
                 raise click.ClickException(
                     f"Please provide a deployment name using --name.\n"
                     f"Available deployments: {available_str}\n"
@@ -494,8 +514,8 @@ def delete(
                     "No deployments found. Use 'archi create' to create one."
                 )
 
-        # Clean the name
-        name = name.strip()
+        # No strip here: the --name callback refuses a name with surrounding
+        # whitespace, so this name is the one that `archi create` used (#880).
 
         # Confirm deletion if removing volumes
         if rmv:
@@ -503,6 +523,19 @@ def delete(
                 f"This will permanently delete volumes for deployment '{name}'. Continue?",
                 abort=True,
             )
+
+        # compose down reads the deployment's own .env and secrets/ files, so
+        # those are the values to mask (issue #864). Read them after the
+        # confirmation, just before compose down, so that a file that changes
+        # while the prompt waits is masked too. The directory is the one that
+        # delete_deployment stops and removes.
+        archi_dir = os.environ.get(
+            "ARCHI_DIR", os.path.join(os.path.expanduser("~"), ".archi")
+        )
+        secret_values = deployment_secret_values(Path(archi_dir) / f"archi-{name}")
+        deployment_manager = DeploymentManager(
+            use_podman=podman, secret_values=secret_values
+        )
 
         # Perform deletion using DeploymentManager
         deployment_manager.delete_deployment(
@@ -513,13 +546,22 @@ def delete(
         )
 
     except Exception as e:
-        traceback.print_exc()
-        raise click.ClickException(str(e))
+        click.echo(
+            mask_secret_values(traceback.format_exc(), secret_values),
+            err=True,
+            nl=False,
+        )
+        raise click.ClickException(mask_secret_values(str(e), secret_values))
 
 
 @click.command()
 @click.option(
-    "--name", "-n", type=str, required=True, help="Name of the archi deployment"
+    "--name",
+    "-n",
+    type=str,
+    required=True,
+    callback=validate_deployment_name,
+    help="Name of the archi deployment",
 )
 @click.option(
     "--service",
@@ -746,19 +788,43 @@ def list_services():
         click.echo(f"  {name:20}{definition.description}")
 
 
+def _deployment_dirs(archi_dir: Path) -> List[Path]:
+    """Return the deployment directories (``archi-*``) under ``archi_dir``.
+
+    The order is the order of the directory scan. A missing ``archi_dir``
+    holds no deployments.
+    """
+    if not archi_dir.exists():
+        return []
+    return [
+        d for d in archi_dir.iterdir() if d.is_dir() and d.name.startswith("archi-")
+    ]
+
+
+def _deployment_names() -> List[str]:
+    """Return the sorted deployment names under ``ARCHI_DIR`` (issue #869).
+
+    Reads ``ARCHI_DIR`` from the environment, as
+    ``DeploymentManager.delete_deployment`` does, so that each listed name
+    finds its directory. Only the leading ``archi-`` is removed: the
+    deployment ``archi-dev`` is the directory ``archi-archi-dev``. A name
+    that breaks the deployment-name rule (#880) is returned too, so that a
+    listing can show it with ``display_deployment_name``; ``archi delete
+    --name`` refuses it.
+    """
+    archi_dir = os.environ.get(
+        "ARCHI_DIR", os.path.join(os.path.expanduser("~"), ".archi")
+    )
+    return sorted(
+        d.name.removeprefix("archi-") for d in _deployment_dirs(Path(archi_dir))
+    )
+
+
 @click.command()
 def list_deployments():
     """List all existing deployments"""
 
-    archi_dir = Path(ARCHI_DIR)
-
-    if not archi_dir.exists():
-        click.echo("No deployments found")
-        return
-
-    deployments = [
-        d for d in archi_dir.iterdir() if d.is_dir() and d.name.startswith("archi-")
-    ]
+    deployments = _deployment_dirs(Path(ARCHI_DIR))
 
     if not deployments:
         click.echo("No deployments found")
@@ -781,7 +847,12 @@ def list_deployments():
 
 @click.command()
 @click.option(
-    "--name", "-n", type=str, required=True, help="Name of the archi deployment"
+    "--name",
+    "-n",
+    type=str,
+    required=True,
+    callback=validate_deployment_name,
+    help="Name of the archi deployment",
 )
 @click.option(
     "--config", "-c", "config_file", type=str, help="Path to .yaml archi configuration"
@@ -1121,6 +1192,7 @@ def sources():
     "-n",
     type=str,
     default=None,
+    callback=validate_deployment_name,
     help="Deployment name for the --import redeploy hint (required with --import)",
 )
 @click.option(

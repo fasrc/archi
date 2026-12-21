@@ -6,10 +6,14 @@ This module replaces each known secret value wherever it occurs, which is the
 model of ``src.evaluation.qa.oracle.bounded_diagnostic``.
 """
 
+import io
+import re
 from pathlib import Path
 from typing import Iterable, Optional, Tuple
 
 from dotenv import dotenv_values
+from dotenv.main import DotEnv
+from dotenv.parser import parse_stream
 
 from src.utils.logging import get_logger
 
@@ -21,6 +25,18 @@ REDACTED = "[REDACTED]"
 # word or number in normal output (a port, "chatbot", "true"), and masking it
 # would erase that output.
 MIN_SECRET_LENGTH = 8
+
+# Compose interpolates `$NAME` and `${NAME}` inside a `.env` value, and its
+# warning for an unset name quotes that name, which is a part of the value.
+_COMPOSE_VARIABLE_NAME = re.compile(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)")
+
+# Compose also reads a `KEY: value` line of a `.env` file as `KEY=value`, and
+# python-dotenv does not. The key is a run of the characters that python-dotenv
+# reads in a key, up to the first colon. This is wider than the key rule of
+# compose on purpose: compose prints a line with a bad key in its error. The
+# pattern matches at the start of a statement only (group 1 is the colon), so
+# a line inside a quoted multi-line value keeps its colon.
+_COLON_ASSIGNMENT = re.compile(r"\s*(?:export[ \t]+)?[^=#:\s]+([ \t]*:)")
 
 
 def secret_values_to_mask(values: Optional[Iterable[str]]) -> Tuple[str, ...]:
@@ -80,6 +96,59 @@ def mask_secret_values(text: str, values: Optional[Iterable[str]]) -> str:
     return "".join(pieces)
 
 
+def _compose_variable_names(values: Iterable[Optional[str]]) -> list[str]:
+    """Return each name that compose interpolates after a `$` in ``values``.
+
+    A value that is not a string (a `.env` key with no `=`) gives no names.
+    """
+    names = []
+    for value in values:
+        if isinstance(value, str):
+            names.extend(_COMPOSE_VARIABLE_NAME.findall(value))
+    return names
+
+
+def _rewrite_colon_assignments(text: str) -> Tuple[str, int]:
+    """Return ``text`` with each `KEY: value` statement as `KEY=value`, and the count.
+
+    The python-dotenv parser finds where each statement starts. After a
+    change, the parse starts again at the same statement, because a quoted
+    value that now parses can take the next lines into the statement.
+    """
+    count = 0
+    offset = 0
+    while True:
+        for binding in parse_stream(io.StringIO(text[offset:])):
+            match = _COLON_ASSIGNMENT.match(binding.original.string)
+            if match:
+                start, end = offset + match.start(1), offset + match.end(1)
+                text = f"{text[:start]}={text[end:]}"
+                count += 1
+                break
+            offset += len(binding.original.string)
+        else:
+            return text, count
+
+
+def _colon_assignment_values(text: str) -> list[Optional[str]]:
+    """Return the values that compose reads from the `KEY: value` lines of ``text``.
+
+    Each such statement is written as `KEY=value`, and python-dotenv reads the
+    changed text in the interpolated and in the literal form, so the quotes,
+    comments and escapes of a colon line follow the rules of a `=` line. A
+    line inside a quoted multi-line value is not changed. A text with no
+    colon statement gives no values.
+    """
+    rewritten, count = _rewrite_colon_assignments(text)
+    if not count:
+        return []
+    literal = DotEnv(None, stream=io.StringIO(rewritten), interpolate=False)
+    return [
+        *dotenv_values(stream=io.StringIO(rewritten)).values(),
+        *(value for _, value in literal.parse()),
+    ]
+
+
 def deployment_secret_values(deployment_dir: Path) -> Tuple[str, ...]:
     """Return the secret values that the containers of a deployment receive.
 
@@ -95,7 +164,17 @@ def deployment_secret_values(deployment_dir: Path) -> Tuple[str, ...]:
     env_file = deployment_dir / ".env"
     try:
         if env_file.is_file():
-            values.extend(dotenv_values(env_file).values())
+            # Compose reads every assignment, also one that a later line for
+            # the same key replaces, so keep the literal value of each line.
+            # The encoding is the dotenv_values default.
+            literal = DotEnv(env_file, interpolate=False, encoding="utf-8")
+            env_values = [
+                *dotenv_values(env_file).values(),
+                *(value for _, value in literal.parse()),
+                *_colon_assignment_values(env_file.read_text(encoding="utf-8")),
+            ]
+            values.extend(env_values)
+            values.extend(_compose_variable_names(env_values))
     except (OSError, UnicodeDecodeError) as exc:
         logger.warning(
             f"Could not read {env_file} to mask its values: {type(exc).__name__}"

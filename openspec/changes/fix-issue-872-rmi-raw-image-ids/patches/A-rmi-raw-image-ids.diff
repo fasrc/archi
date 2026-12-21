@@ -1,0 +1,286 @@
+diff --git a/src/cli/utils/command_runner.py b/src/cli/utils/command_runner.py
+index cdc65c5..ad6ddd2 100644
+--- a/src/cli/utils/command_runner.py
++++ b/src/cli/utils/command_runner.py
+@@ -48,13 +48,20 @@ class CommandRunner:
+ 
+     @staticmethod
+     def run_streaming(
+-        command_str: str, cwd: Path = None, *, redact: Iterable[str] = ()
++        command_str: str,
++        cwd: Path = None,
++        *,
++        redact: Iterable[str] = (),
++        raw_stdout: bool = False,
+     ) -> Tuple[str, str, int]:
+         """Run command with real-time output streaming and proper exit code handling
+ 
+         Each value in ``redact`` is masked in the logged command, in each logged
+         output line, and in the returned stdout and stderr (see
+-        ``mask_secret_values``).
++        ``mask_secret_values``). With ``raw_stdout=True`` the returned stdout is
++        not masked, for a caller that uses it only as a command argument (issue
++        #872); the log lines and the returned stderr are still masked. Never log
++        or print that raw stdout.
+         """
+         redact = secret_values_to_mask(redact)
+         posix = os.name == "posix"
+@@ -120,7 +127,9 @@ class CommandRunner:
+             stderr_thread.join(timeout=1.0)
+             raise
+ 
+-        stdout_text = mask_secret_values("".join(stdout_lines), redact)
++        stdout_text = "".join(stdout_lines)
++        if not raw_stdout:
++            stdout_text = mask_secret_values(stdout_text, redact)
+         stderr_text = mask_secret_values("".join(stderr_lines), redact)
+ 
+         logger.debug(f"Command completed with exit code: {exit_code}")
+diff --git a/src/cli/managers/deployment_manager.py b/src/cli/managers/deployment_manager.py
+index 108b37b..4439eff 100644
+--- a/src/cli/managers/deployment_manager.py
++++ b/src/cli/managers/deployment_manager.py
+@@ -33,13 +33,20 @@ class DeploymentManager:
+         # every DeploymentError message and .stderr.
+         self.secret_values = secret_values_to_mask(secret_values)
+ 
+-    def _run_streaming(self, command: str, cwd: Path) -> Tuple[str, str, int]:
+-        """Run a compose command and return its output with secret values masked."""
++    def _run_streaming(
++        self, command: str, cwd: Path, *, raw_stdout: bool = False
++    ) -> Tuple[str, str, int]:
++        """Run a compose command and return its output with secret values masked.
++
++        With ``raw_stdout=True`` the returned stdout is not masked, for use as a
++        command argument only (issue #872); never log it. The log lines and the
++        returned stderr are still masked.
++        """
+         stdout, stderr, exit_code = CommandRunner.run_streaming(
+-            command, cwd=cwd, redact=self.secret_values
++            command, cwd=cwd, redact=self.secret_values, raw_stdout=raw_stdout
+         )
+         return (
+-            self._mask(stdout),
++            stdout if raw_stdout else self._mask(stdout),
+             self._mask(stderr),
+             exit_code,
+         )
+@@ -250,7 +257,12 @@ class DeploymentManager:
+             raise ValueError(f"Could not read compose file: {e}")
+ 
+     def _remove_images(self, deployment_dir: Path) -> None:
+-        """Remove images associated with the deployment"""
++        """Remove images associated with the deployment
++
++        ``rmi`` gets the raw image IDs of ``images -q``, because a secret value
++        inside an ID would otherwise turn the argument into ``[REDACTED]``
++        (issue #872). Each log line shows the ID masked.
++        """
+         compose_file = deployment_dir / "compose.yaml"
+         if not compose_file.exists():
+             return
+@@ -259,15 +271,26 @@ class DeploymentManager:
+         images_cmd = f"{self.compose_tool} -f {compose_file} images -q"
+         try:
+             stdout, stderr, exit_code = self._run_streaming(
+-                images_cmd, cwd=deployment_dir
++                images_cmd, cwd=deployment_dir, raw_stdout=True
+             )
+             if exit_code == 0 and stdout.strip():
+                 # Remove images
+                 tool = "podman" if self.use_podman else "docker"
+                 for image_id in stdout.strip().split("\n"):
+-                    if image_id.strip():
+-                        remove_cmd = f"{tool} rmi {image_id.strip()}"
+-                        self._run_streaming(remove_cmd, cwd=deployment_dir)
+-                        logger.info(f"Removing image with id: {image_id}")
++                    image_id = image_id.strip()
++                    if not image_id:
++                        continue
++                    remove_cmd = f"{tool} rmi {image_id}"
++                    _, rmi_stderr, rmi_exit_code = self._run_streaming(
++                        remove_cmd, cwd=deployment_dir
++                    )
++                    masked_id = self._mask(image_id)
++                    if rmi_exit_code != 0:
++                        logger.warning(
++                            f"Could not remove image {masked_id} "
++                            f"(exit code {rmi_exit_code}): {rmi_stderr.strip()}"
++                        )
++                    else:
++                        logger.info(f"Removing image with id: {masked_id}")
+         except Exception as e:
+-            logger.warning(f"Could not remove images: {e}")
++            logger.warning(f"Could not remove images: {self._mask(str(e))}")
+diff --git a/tests/unit/test_deployment_manager_remove_images.py b/tests/unit/test_deployment_manager_remove_images.py
+new file mode 100644
+index 0000000..ca5699d
+--- /dev/null
++++ b/tests/unit/test_deployment_manager_remove_images.py
+@@ -0,0 +1,166 @@
++"""Tests for the image IDs that DeploymentManager._remove_images uses (issue #872).
++
++`archi delete --rmi` gives the deployment's secret values to the manager
++(issue #864). The `rmi` argument must be the raw image ID from
++`compose images -q`, not an ID from masked output, and every log line must
++stay masked.
++"""
++
++import logging
++import shlex
++import sys
++
++import pytest
++
++from src.cli.managers import deployment_manager as dm_module
++from src.cli.managers.deployment_manager import DeploymentManager
++from src.cli.utils.command_runner import CommandRunner
++from src.cli.utils.redaction import mask_secret_values
++
++# A short hex value (12 characters) that occurs inside an image ID.
++SECRET = "0123456789ab"
++IMAGE_ID = "sha256:0123456789abcdef"
++MASKED_ID = "sha256:[REDACTED]cdef"
++OTHER_ID = "sha256:fedcba9876543210"
++RMI_STDERR = f"Error: No such image: {IMAGE_ID}\n"
++RUNNER_LOGGER = "src.cli.utils.command_runner"
++
++
++@pytest.fixture
++def deployment_dir(tmp_path):
++    directory = tmp_path / "archi-smoke"
++    directory.mkdir()
++    (directory / "compose.yaml").write_text("services:\n  chatbot: {}\n")
++    return directory
++
++
++def _patch_runner(
++    monkeypatch, *, images_stdout=f"{IMAGE_ID}\n", rmi_exit_code=0, rmi_error=None
++):
++    """Patch run_streaming with a fake that masks as the real runner does.
++
++    ``images -q`` prints ``images_stdout``. The fake masks the returned
++    stdout unless the caller passes ``raw_stdout=True``, and always masks the
++    returned stderr. A failed ``rmi`` prints RMI_STDERR. It records each call.
++    """
++    calls = []
++
++    def _run_streaming(command, cwd=None, *, redact=(), raw_stdout=False):
++        calls.append({"command": command, "redact": redact, "raw_stdout": raw_stdout})
++        if command.endswith(" images -q"):
++            stdout, stderr, exit_code = images_stdout, "", 0
++        elif rmi_error is not None:
++            raise rmi_error
++        elif rmi_exit_code:
++            stdout, stderr, exit_code = "", RMI_STDERR, rmi_exit_code
++        else:
++            stdout, stderr, exit_code = f"Deleted: {IMAGE_ID}\n", "", 0
++        if not raw_stdout:
++            stdout = mask_secret_values(stdout, redact)
++        return stdout, mask_secret_values(stderr, redact), exit_code
++
++    monkeypatch.setattr(CommandRunner, "run_streaming", staticmethod(_run_streaming))
++    return calls
++
++
++def _messages(caplog, level=None):
++    return [
++        record.getMessage()
++        for record in caplog.records
++        if level is None or record.levelno == level
++    ]
++
++
++@pytest.mark.parametrize(
++    ("use_podman", "tool"),
++    [(False, "docker"), (True, "podman")],
++    ids=["docker", "podman"],
++)
++def test_rmi_gets_the_raw_image_id(deployment_dir, monkeypatch, use_podman, tool):
++    # A blank line between the IDs is skipped.
++    images_stdout = f"{IMAGE_ID}\n\n  {OTHER_ID}  \n"
++    calls = _patch_runner(monkeypatch, images_stdout=images_stdout)
++    manager = DeploymentManager(use_podman=use_podman, secret_values=[SECRET])
++
++    manager._remove_images(deployment_dir)
++
++    assert [call["command"] for call in calls[1:]] == [
++        f"{tool} rmi {IMAGE_ID}",
++        f"{tool} rmi {OTHER_ID}",
++    ]
++    # Only `images -q` asks for raw stdout; every call still passes the values.
++    assert [call["raw_stdout"] for call in calls] == [True, False, False]
++    assert all(call["redact"] == (SECRET,) for call in calls), calls
++
++
++def test_a_removed_image_logs_only_masked_lines(deployment_dir, monkeypatch, caplog):
++    _patch_runner(monkeypatch)
++    caplog.set_level(logging.DEBUG, logger=dm_module.__name__)
++
++    DeploymentManager(secret_values=[SECRET])._remove_images(deployment_dir)
++
++    messages = _messages(caplog)
++    assert f"Removing image with id: {MASKED_ID}" in messages, messages
++    assert _messages(caplog, logging.WARNING) == []
++    assert not any(SECRET in m for m in messages), messages
++
++
++def test_a_failed_rmi_logs_a_masked_warning(deployment_dir, monkeypatch, caplog):
++    _patch_runner(monkeypatch, rmi_exit_code=1)
++    caplog.set_level(logging.DEBUG, logger=dm_module.__name__)
++
++    DeploymentManager(secret_values=[SECRET])._remove_images(deployment_dir)
++
++    assert _messages(caplog, logging.WARNING) == [
++        f"Could not remove image {MASKED_ID} (exit code 1): "
++        f"Error: No such image: {MASKED_ID}"
++    ]
++    messages = _messages(caplog)
++    assert not any("Removing image with id" in m for m in messages), messages
++    assert not any(SECRET in m for m in messages), messages
++
++
++def test_an_exception_text_is_masked(deployment_dir, monkeypatch, caplog):
++    _patch_runner(monkeypatch, rmi_error=RuntimeError(f"rmi failed for {IMAGE_ID}"))
++    caplog.set_level(logging.DEBUG, logger=dm_module.__name__)
++
++    DeploymentManager(secret_values=[SECRET])._remove_images(deployment_dir)
++
++    assert _messages(caplog, logging.WARNING) == [
++        f"Could not remove images: rmi failed for {MASKED_ID}"
++    ]
++    assert not any(SECRET in m for m in _messages(caplog))
++
++
++def test_manager_raw_stdout_keeps_stderr_masked(deployment_dir, monkeypatch):
++    seen = []
++
++    def _run_streaming(command, cwd=None, *, redact=(), raw_stdout=False):
++        seen.append(raw_stdout)
++        return f"out {SECRET}\n", f"err {SECRET}\n", 0
++
++    monkeypatch.setattr(CommandRunner, "run_streaming", staticmethod(_run_streaming))
++    manager = DeploymentManager(secret_values=[SECRET])
++
++    raw = manager._run_streaming("docker compose ps", deployment_dir, raw_stdout=True)
++    masked = manager._run_streaming("docker compose ps", deployment_dir)
++
++    assert raw == (f"out {SECRET}\n", "err [REDACTED]\n", 0)
++    assert masked == ("out [REDACTED]\n", "err [REDACTED]\n", 0)
++    assert seen == [True, False]
++
++
++def test_command_runner_raw_stdout_masks_the_log_and_stderr(caplog):
++    # A real child process. The value is also in the command text.
++    code = f"import sys; print('id {SECRET}'); print('err {SECRET}', file=sys.stderr)"
++    command = f"{shlex.quote(sys.executable)} -c {shlex.quote(code)}"
++    caplog.set_level(logging.DEBUG, logger=RUNNER_LOGGER)
++
++    result = CommandRunner.run_streaming(command, redact=[SECRET], raw_stdout=True)
++
++    assert result == (f"id {SECRET}\n", "err [REDACTED]\n", 0)
++    messages = _messages(caplog)
++    assert any(m.startswith("Executing command:") for m in messages), messages
++    assert "id [REDACTED]" in messages, messages
++    assert "err [REDACTED]" in messages, messages
++    assert not any(SECRET in m for m in messages), messages
