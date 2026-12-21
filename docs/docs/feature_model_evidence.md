@@ -54,6 +54,7 @@ What a model does after archi's forced first search decides which features can h
 | Kind | Models seen so far | Context window | After the first search |
 |---|---|---|---|
 | **Follows up** | Qwen 3.6 (local, 4-bit) | 32,768 tokens | Searches again or opens a page when the result is thin: about 3 tool calls on hard questions. |
+| **Follows up** | Amazon Ergo 1.0 (hosted, Bedrock) | 1,000,000 tokens | Searches again on its own: 2.5 searches per question unchanged, 0.6 when shown whole parent blocks. |
 | **One search** | Gemma 4 26B, Gemma 4 31B, Mistral Large 3, Llama 4 Scout | 256,000 to 1,300,000 tokens | Answers from the first result. 0 calls to the page-opening tool in 140 unchanged answers. |
 
 Claude Haiku 5.5, Claude Sonnet 5.5, GPT-5-mini, GPT-5.6 Luna, Nemotron 3 Super and Nova 2 Lite
@@ -86,6 +87,13 @@ not matter whether the text is cut by headings or by a plain window
 | More passages from the default pool of 20 (8, 10 or all, each at 1,200) | No effect on the hard questions offline | same | same | same | Not tested | more tokens | [#867](https://github.com/fasrc/archi/issues/867) |
 | Show the matched passage of every result (was: first 800 characters of the block, 4 of 5 results) | Not tested | Not tested | Not tested | Not tested | **Confirmed** with [#669](https://github.com/fasrc/archi/issues/669): faithfulness +0.089, golden set. This is the current default. | none | [#672](https://github.com/fasrc/archi/issues/672) |
 | Heading-based section around the match | **No effect beyond a plain window of the same size** (offline: 0.73 by heading against 0.73 by window at about 21,000 characters; whole block 0.79 at 31,000). Not run live. | same | same | same | Not tested | needs the page text at answer time, and a cap: sections range from a few hundred to 229,000 characters | [#873](https://github.com/fasrc/archi/issues/873) |
+
+**Amazon Ergo 1.0** (a model that follows up; one 35-question run, 2026-12-20): the whole parent
+block has **no effect**. Coverage 0.64 unchanged, +0.05 ± 0.04 with whole blocks; faithfulness and
+answer correctness unchanged. It makes fewer searches of its own (2.5 → 0.6 per question) and
+answers faster (22 s → 16 s), so it already fetches the extra text itself. No other feature on this
+page has been tested with it. Raw data: `pilot/logs/ergo_live_a.json` and
+`judge-trial/scores-ergo*` in the 2026-12 hosted-model screen.
 
 ## Features that make the model search again
 
@@ -129,6 +137,9 @@ See [Feature-Matrix Results (2026-09)](feature_matrix_results_2026_09.md) for th
 | Setting | Model | Finding | Evidence |
 |---|---|---|---|
 | Reasoning effort | GPT-5-mini | Keep the default. Low is the fallback if speed matters. `minimal`, `low`, `medium` and `high` are accepted; `none` is rejected | [#844](https://github.com/fasrc/archi/issues/844) |
+| Reasoning effort | Amazon Ergo 1.0 | Fixed; it cannot be tuned. `low` to `max` are accepted and change nothing (AWS model card; confirmed by probes: same thinking-token count at every level). `none` is rejected. Through Bedrock Converse the field is silently ignored | AWS Bedrock model card for Ergo 1.0 |
+| Reply allowance | Amazon Ergo 1.0 | Set at least 8,192 output tokens. It reasons before answering (about 600 to 2,100 thinking tokens per call, billed as output); at 400 the answers come back empty | AWS Bedrock model card for Ergo 1.0 |
+| `temperature` | Amazon Ergo 1.0 through Bedrock Converse | Rejected; omit it | 2026-12 hosted-model screen |
 | Context window in config | all hosted models | Set each model's real window, not 32,768 | [#845](https://github.com/fasrc/archi/issues/845) |
 | `temperature` | Claude Haiku 5.5 through Bedrock Converse | Rejected by the model ("temperature is deprecated"); omit it | [#866](https://github.com/fasrc/archi/issues/866) |
 | Reply allowance for a small check call | Claude Haiku 5.5 | Needs `max_tokens` well above 400: it spends output tokens on thinking, and 11 of 35 replies were cut mid-JSON at 400 | [#868](https://github.com/fasrc/archi/issues/868) |
