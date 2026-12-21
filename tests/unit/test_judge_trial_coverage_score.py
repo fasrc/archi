@@ -138,6 +138,42 @@ def test_a_reference_is_split_once_and_the_claims_are_kept(tmp_path):
     assert [entry["claims"] for entry in stored.values()] == [["a", "b"]]
 
 
+def test_two_jobs_that_split_the_same_reference_end_with_the_same_claims(tmp_path):
+    """Two scoring jobs share one claims file but each loads its own snapshot (#890)."""
+    path = tmp_path / "reference_claims.json"
+    first, second = cs.ClaimsCache(path), cs.ClaimsCache(
+        path
+    )  # both loaded while empty
+
+    async def split_first(reference):
+        return ["a", "b"]
+
+    async def split_second(reference):
+        return ["a and b"]  # the same reference, split differently by the other job
+
+    kept = asyncio.run(first.claims("a. b", split_first))
+    other = asyncio.run(second.claims("a. b", split_second))
+    assert kept == ["a", "b"]
+    assert other == ["a", "b"]  # the first job's saved claims win
+    stored = json.loads(path.read_text())
+    assert [entry["claims"] for entry in stored.values()] == [["a", "b"]]
+
+
+def test_a_job_does_not_drop_claims_another_job_saved(tmp_path):
+    path = tmp_path / "reference_claims.json"
+    first, second = cs.ClaimsCache(path), cs.ClaimsCache(path)
+    steps = _Steps()
+    asyncio.run(second.claims("x. y", steps.split))
+    asyncio.run(
+        first.claims("a. b", steps.split)
+    )  # first still holds its empty snapshot
+    stored = json.loads(path.read_text())
+    assert sorted(entry["claims"] for entry in stored.values()) == [
+        ["a", "b"],
+        ["x", "y"],
+    ]
+
+
 def test_an_unreadable_claims_file_is_refused(tmp_path):
     path = tmp_path / "reference_claims.json"
     path.write_text("{not json")
@@ -175,9 +211,9 @@ def _bundle(tmp_path, name, answers):
     return tmp_path / "bundles" / f"{name}-arm0"
 
 
-def _score(bundle, out, steps, **kwargs):
+def _score(bundle, out, steps, env=ENV, **kwargs):
     return cs.score_coverage_bundle(
-        bundle, out, ENV, steps=(steps.split, steps.verify), **kwargs
+        bundle, out, env, steps=(steps.split, steps.verify), **kwargs
     )
 
 
@@ -247,7 +283,7 @@ def test_a_run_resumes_from_its_checkpoint(tmp_path):
     bundle = _bundle(tmp_path, "run-d", ["three days", "gpu partition"])
     out = tmp_path / "out"
     out.mkdir()
-    checkpoint = out / "run-d-arm0.coverage.partial.jsonl"
+    checkpoint = cs.checkpoint_path(out, bundle, ENV)
     done = {
         "key": "question_1",
         "value": 0.25,
@@ -263,6 +299,60 @@ def test_a_run_resumes_from_its_checkpoint(tmp_path):
     assert steps.verify_calls == 1
     assert doc["scores"]["question_1"] == {"reference_coverage": 0.25}
     assert doc["judge_execution"]["rows_resumed_from_checkpoint"] == 1
+
+
+DONE_ROW = {
+    "key": "question_1",
+    "value": 0.25,
+    "error": None,
+    "claims": ["three days", "gpu partition"],
+    "verdicts": [True, False],
+    "supported": 1,
+    "total": 2,
+}
+
+
+def test_a_checkpoint_from_another_judge_revision_is_not_resumed(tmp_path):
+    """A checkpoint belongs to one judge and one scorer; a changed judge starts over (#890)."""
+    bundle = _bundle(tmp_path, "run-e", ["three days", "gpu partition"])
+    out = tmp_path / "out"
+    out.mkdir()
+    cs.checkpoint_path(out, bundle, ENV).write_text(json.dumps(DONE_ROW) + "\n")
+    other = {**ENV, "JUDGE_MODEL_REVISION": "ffffffff"}
+    assert cs.checkpoint_path(out, bundle, other) != cs.checkpoint_path(
+        out, bundle, ENV
+    )
+    steps = _Steps()
+    doc = json.loads(_score(bundle, out, steps, env=other).read_text())
+    assert steps.verify_calls == 2
+    assert doc["judge_execution"]["rows_resumed_from_checkpoint"] == 0
+    assert doc["scores"]["question_1"] != {"reference_coverage": 0.25}
+
+
+def test_a_torn_last_checkpoint_line_is_dropped_and_the_run_resumes(tmp_path):
+    """A job stopped mid-write leaves half a record; the next job must still resume (#890)."""
+    bundle = _bundle(tmp_path, "run-f", ["three days", "gpu partition"])
+    out = tmp_path / "out"
+    out.mkdir()
+    checkpoint = cs.checkpoint_path(out, bundle, ENV)
+    good = json.dumps(DONE_ROW) + "\n"
+    checkpoint.write_text(good + '{"key": "question_2", "val')
+    steps = _Steps()
+    doc = json.loads(_score(bundle, out, steps).read_text())
+    assert steps.verify_calls == 1
+    assert doc["judge_execution"]["rows_resumed_from_checkpoint"] == 1
+    lines = checkpoint.read_text().splitlines()
+    assert len(lines) == 2 and all(json.loads(line)["key"] for line in lines)
+
+
+def test_a_broken_line_before_the_last_one_is_refused(tmp_path):
+    bundle = _bundle(tmp_path, "run-g", ["three days", "gpu partition"])
+    out = tmp_path / "out"
+    out.mkdir()
+    checkpoint = cs.checkpoint_path(out, bundle, ENV)
+    checkpoint.write_text("{not json\n" + json.dumps(DONE_ROW) + "\n")
+    with pytest.raises(cs.Refused, match="line 1"):
+        _score(bundle, out, _Steps())
 
 
 def test_the_output_folder_must_exist_outside_the_bundle(tmp_path):

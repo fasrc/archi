@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import fcntl
 import hashlib
 import json
 import os
@@ -72,20 +73,30 @@ class ClaimsCache:
     """The claims of each reference text, split once and kept in one JSON file.
 
     Keyed by the SHA-256 of the reference text. ``path`` of ``None`` keeps them in memory.
+
+    Several scoring jobs may share one file, each holding its own snapshot of it. A save
+    therefore re-reads the file under a lock and merges: claims already saved for a
+    reference win, so every job scores a reference against the same claims and no job
+    drops what another saved.
     """
 
     def __init__(self, path: Optional[Path]):
         self.path = path
         self._entries: Dict[str, Dict[str, Any]] = {}
         self._pending: Dict[str, "asyncio.Future[List[str]]"] = {}
-        if path is not None and path.is_file():
-            try:
-                loaded = json.loads(path.read_text())
-            except ValueError as exc:
-                raise Refused(f"{path} does not load: {exc}") from exc
-            if not isinstance(loaded, dict):
-                raise Refused(f"{path} is not a JSON object")
-            self._entries = loaded
+        if path is not None:
+            self._entries = self._load()
+
+    def _load(self) -> Dict[str, Dict[str, Any]]:
+        if self.path is None or not self.path.is_file():
+            return {}
+        try:
+            loaded = json.loads(self.path.read_text())
+        except ValueError as exc:
+            raise Refused(f"{self.path} does not load: {exc}") from exc
+        if not isinstance(loaded, dict):
+            raise Refused(f"{self.path} is not a JSON object")
+        return loaded
 
     @staticmethod
     def key(reference: str) -> str:
@@ -107,18 +118,32 @@ class ClaimsCache:
             raise
         finally:
             del self._pending[key]
-        future.set_result(claims)
         if claims:  # an empty split is not kept: a later run may ask again
-            self._entries[key] = {"reference": reference, "claims": claims}
-            self._save()
+            claims = self._keep(key, {"reference": reference, "claims": claims})
+        future.set_result(claims)
         return list(claims)
 
-    def _save(self) -> None:
+    def _keep(self, key: str, entry: Dict[str, Any]) -> List[str]:
+        """Save *entry* unless the file already has this reference; return the kept claims."""
         if self.path is None:
-            return
-        tmp = self.path.with_suffix(self.path.suffix + f".{os.getpid()}.tmp")
-        tmp.write_text(json.dumps(self._entries, sort_keys=True, indent=1) + "\n")
-        os.replace(tmp, self.path)
+            self._entries[key] = entry
+            return list(entry["claims"])
+        lock = self.path.with_suffix(self.path.suffix + ".lock")
+        with open(lock, "w") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            try:
+                merged = self._load()
+                merged.update(
+                    {k: v for k, v in self._entries.items() if k not in merged}
+                )
+                merged.setdefault(key, entry)
+                tmp = self.path.with_suffix(self.path.suffix + f".{os.getpid()}.tmp")
+                tmp.write_text(json.dumps(merged, sort_keys=True, indent=1) + "\n")
+                os.replace(tmp, self.path)
+                self._entries = merged
+            finally:
+                fcntl.flock(handle, fcntl.LOCK_UN)
+        return list(self._entries[key]["claims"])
 
 
 def _no_score(error: str, claims: Sequence[str] = ()) -> Dict[str, Any]:
@@ -223,14 +248,78 @@ def live_steps(
     return build_ragas_steps(llm, callbacks=[recorder]), recorder
 
 
+def _scorer_sha256() -> str:
+    return "sha256:" + hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+
+
+def checkpoint_path(
+    out_dir: Path,
+    bundle: Path,
+    env: Dict[str, Optional[str]],
+    *,
+    server_image_digest: Optional[str] = None,
+    scorer_image_digest: Optional[str] = None,
+) -> Path:
+    """Where *bundle*'s saved rows live for this judge and this scorer.
+
+    The name carries a digest of everything that decides a verdict: the judge model,
+    revision, precision, server arguments and request options, the two image digests,
+    this script and its settings. A run under a different judge or scorer gets its own
+    file, so rows judged one way are never resumed as if judged another.
+    """
+    identity = {
+        "model": env.get("JUDGE_MODEL_ID"),
+        "revision": env.get("JUDGE_MODEL_REVISION"),
+        "precision": env.get("JUDGE_PRECISION"),
+        "server_args": env.get("JUDGE_SERVER_ARGS"),
+        "request_options": _ts.request_options(env),
+        "server_image_digest": server_image_digest,
+        "scorer_image_digest": scorer_image_digest,
+        "script_sha256": _scorer_sha256(),
+        "atomicity": ATOMICITY,
+        "coverage": COVERAGE,
+        "verdict_retries": VERDICT_RETRIES,
+    }
+    digest = hashlib.sha256(
+        json.dumps(json_safe(identity), sort_keys=True).encode("utf-8")
+    ).hexdigest()[:16]
+    return Path(out_dir) / f"{Path(bundle).name}.coverage.{digest}.partial.jsonl"
+
+
 def _read_checkpoint(path: Path) -> Dict[str, Dict[str, Any]]:
+    """The rows already scored, keyed by row key.
+
+    A last line with no newline that is not valid JSON is a write cut short by a stopped
+    job: the file is truncated to the end of the last complete line. Any other invalid
+    line is refused with its line number.
+    """
     if not path.is_file():
         return {}
+    data = path.read_bytes()
+    body, newline, tail = data.rpartition(b"\n")
+    lines = body.split(b"\n") if newline else []
+    keep = len(body) + len(newline)
     done: Dict[str, Dict[str, Any]] = {}
-    for line in path.read_text().splitlines():
-        if line.strip():
-            record = json.loads(line)
+    for number, raw in enumerate(lines, 1):
+        if not raw.strip():
+            continue
+        try:
+            record = json.loads(raw)
+        except ValueError as exc:
+            raise Refused(f"{path} line {number} does not load: {exc}") from exc
+        done[record["key"]] = record
+    if tail.strip():
+        try:
+            record = json.loads(tail)
+        except ValueError:
+            with open(path, "r+b") as handle:
+                handle.truncate(keep)
+                handle.flush()
+                os.fsync(handle.fileno())
+        else:  # a complete record that only lacks its newline
             done[record["key"]] = record
+            with open(path, "ab") as handle:
+                handle.write(b"\n")
     return done
 
 
@@ -276,8 +365,8 @@ def score_coverage_bundle(
 ) -> Path:
     """Score *bundle* and write ``<out_dir>/<bundle name>.judge_scores.json``.
 
-    Resumes from ``<out_dir>/<bundle name>.coverage.partial.jsonl``; reference claims come
-    from (and go to) ``<out_dir>/reference_claims.json``.
+    Resumes from ``checkpoint_path(...)``, a file named for this judge and this scorer;
+    reference claims come from (and go to) ``<out_dir>/reference_claims.json``.
     """
     bundle, out_dir = Path(bundle), Path(out_dir)
     if not out_dir.is_dir():
@@ -299,7 +388,13 @@ def score_coverage_bundle(
     started = _ts._utc_now()
     t0 = time.monotonic()
     cache = ClaimsCache(out_dir / CLAIMS_FILE)
-    checkpoint = out_dir / f"{bundle.name}.coverage.partial.jsonl"
+    checkpoint = checkpoint_path(
+        out_dir,
+        bundle,
+        env,
+        server_image_digest=server_image_digest,
+        scorer_image_digest=scorer_image_digest,
+    )
     done = _read_checkpoint(checkpoint)
     resumed = len(done)
     asyncio.run(
@@ -334,8 +429,7 @@ def score_coverage_bundle(
             "max_workers": max_workers,
         },
         "scorer": {
-            "script_sha256": "sha256:"
-            + hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+            "script_sha256": _scorer_sha256(),
             "image_digest": scorer_image_digest,
             "ragas_version": ragas_version(),
         },
