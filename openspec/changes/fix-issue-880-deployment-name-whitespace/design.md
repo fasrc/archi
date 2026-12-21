@@ -45,7 +45,9 @@ A structural test walks every Click command in `cli_main` (also the commands ins
 
 ### D5. One docs note
 
-`docs/docs/cli_reference.md` states no naming rule today (the issue's plan step 4 says to update it only "if it states a naming rule"). The behavior change is visible to an operator, so one paragraph "**Deployment names:**" goes under `archi delete`, after its "Secret values in output" note: the rule, the five commands, the quoted `--list` form, and the manual removal of a legacy directory (`docker compose down` or `podman compose down` in it, then delete the directory). Each claim maps to a test or to D2 and D3.
+`docs/docs/cli_reference.md` states no naming rule today (the issue's plan step 4 says to update it only "if it states a naming rule"). The behavior change is visible to an operator, so one paragraph "**Deployment names:**" goes under `archi delete`, after its "Secret values in output" note: the rule, the five commands, the quoted `--list` form, and the manual removal of a legacy directory. Each claim maps to a test or to D2 and D3.
+
+The removal step must not run compose in the legacy directory (PR #884 review). Docker Compose 5.6.1 and podman-compose 1.4.0 remove the whitespace from the project name, so `archi-alpha ` and `archi-alpha` are the same project `archi-alpha`, and `compose down` there stops the deployment `alpha`. A deployment with a bad name can still own containers: `grader` and `mattermost` have no `container_name`, so compose names them from the project. The `working_dir` label of a container keeps the whitespace, but a `docker ps` filter on it did not match a directory with a trailing space (Docker 29.9.2). So the note lists the containers of the project with the label printed by `printf "%q"` (Docker 29.9.2 and Podman 6.1.4 both ran the format), and the operator removes only the containers whose directory shows the whitespace. `test_the_docs_remove_a_legacy_deployment_by_its_directory_label` holds the note to that method.
 
 ### D6. Edit the strip text of the unarchived #864 and #869 deltas
 

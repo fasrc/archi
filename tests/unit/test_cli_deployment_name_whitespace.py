@@ -12,6 +12,8 @@ with `repr()`, so that its whitespace is visible.
 no records. These tests read `result.output`.
 """
 
+from pathlib import Path
+
 import click
 import pytest
 from click.testing import CliRunner
@@ -223,3 +225,27 @@ def test_every_name_option_of_the_cli_obeys_the_rule():
     assert sorted(named) == ["build", "create", "delete", "evaluate", "restart"], named
     for command_name, callback in named.items():
         assert callback is validate_deployment_name, command_name
+
+
+CLI_REFERENCE = (
+    Path(__file__).resolve().parents[2] / "docs" / "docs" / "cli_reference.md"
+)
+
+
+def test_the_docs_remove_a_legacy_deployment_by_its_directory_label():
+    # Compose names the project after the directory with the whitespace
+    # removed: Docker Compose 5.6.1 and podman-compose 1.4.0 give `archi-alpha`
+    # for both `archi-alpha ` and `archi-alpha` (PR #884 review). So a compose
+    # command in the legacy directory acts on the deployment `alpha`. The
+    # working_dir label of a container keeps the whitespace, but `docker ps`
+    # strips a filter value, so the docs print the label quoted (`%q`) for each
+    # container of the project. Docker 29 and Podman 6.1 both ran that format.
+    (note,) = [
+        line
+        for line in CLI_REFERENCE.read_text(encoding="utf-8").splitlines()
+        if line.startswith("**Deployment names:**")
+    ]
+
+    assert "compose down" not in note, note
+    assert "--filter label=com.docker.compose.project=archi-alpha" in note, note
+    assert '{{printf "%q" (.Label "com.docker.compose.project.working_dir")}}' in note
