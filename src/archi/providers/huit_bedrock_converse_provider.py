@@ -209,6 +209,23 @@ def to_converse_tool_choice(tool_choice: Union[str, Dict[str, Any]]) -> Dict[str
     return {"tool": {"name": tool_choice}}
 
 
+def _is_signed_reasoning(block: Dict[str, Any]) -> bool:
+    """Whether a content block is reasoning the model expects to get back.
+
+    Claude signs its reasoning (or returns it redacted) and checks it on the next
+    request. Nemotron 3 Super on Bedrock returns reasoning with no signature and
+    rejects a request that sends it back (HTTP 400, "cannot contain reasoning
+    content"), so unsigned reasoning is never replayed.
+    """
+    reasoning = block.get("reasoningContent")
+    if not isinstance(reasoning, dict):
+        return False
+    if reasoning.get("redactedContent"):
+        return True
+    text = reasoning.get("reasoningText")
+    return isinstance(text, dict) and bool(text.get("signature"))
+
+
 def _replayable_blocks(
     message: AIMessage, model_id: Optional[str]
 ) -> Optional[List[Dict[str, Any]]]:
@@ -219,9 +236,9 @@ def _replayable_blocks(
     the turn is rebuilt from the message, without reasoning blocks.
 
     Replay exists for reasoning blocks, which carry a signature and cannot be
-    rebuilt. A reply without one takes the rebuild path, and a blank text block the
-    model returned is dropped from a replayed list: it is the one block Claude
-    rejects, and it is not part of what was signed.
+    rebuilt. A reply without a signed one takes the rebuild path, and a blank text
+    block the model returned is dropped from a replayed list: it is the one block
+    Claude rejects, and it is not part of what was signed.
     """
     stash = (message.additional_kwargs or {}).get(STASH_KEY)
     if not isinstance(stash, dict) or not model_id:
@@ -229,7 +246,7 @@ def _replayable_blocks(
     blocks = stash.get("blocks")
     if stash.get("model_id") != model_id or not isinstance(blocks, list):
         return None
-    if not any("reasoningContent" in b for b in blocks):
+    if not any(_is_signed_reasoning(b) for b in blocks):
         return None
     stored_ids = [b["toolUse"].get("toolUseId") for b in blocks if "toolUse" in b]
     stored_text = "".join(b["text"] for b in blocks if "text" in b)

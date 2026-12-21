@@ -54,6 +54,7 @@ What a model does after archi's forced first search decides which features can h
 | Kind | Models seen so far | Context window | After the first search |
 |---|---|---|---|
 | **Follows up** | Qwen 3.6 (local, 4-bit) | 32,768 tokens | Searches again or opens a page when the result is thin: about 3 tool calls on hard questions. |
+| **Follows up** | Amazon Ergo 1.0 (hosted, Bedrock) | 1,000,000 tokens | Searches again on its own: 2.5 searches per question unchanged, 0.6 when shown whole parent blocks. |
 | **One search** | Gemma 4 26B, Gemma 4 31B, Mistral Large 3, Llama 4 Scout | 256,000 to 1,300,000 tokens | Answers from the first result. 0 calls to the page-opening tool in 140 unchanged answers. |
 
 Claude Haiku 5.5, Claude Sonnet 5.5, GPT-5-mini, GPT-5.6 Luna, Nemotron 3 Super and Nova 2 Lite
@@ -94,6 +95,13 @@ came from an experiment that showed whole blocks on every search. Run as standar
 setting (2026-12-21, 35 questions, pinned judge), Gemma 4 26B went from 0.489 to 0.601 coverage (+0.111 ± 0.051)
 and Gemma 4 31B from 0.479 to 0.618 (+0.138 ± 0.050), level with Qwen 3.6 on the V100s (0.608). Faithfulness
 held (0.819 and 0.763). Input tokens rose from about 3,200 to about 9,800 per question with no slowdown.
+
+**Amazon Ergo 1.0** (a model that follows up; one 35-question run, 2026-12-20): the whole parent
+block has **no effect**. Coverage 0.64 unchanged, +0.05 ± 0.04 with whole blocks; faithfulness and
+answer correctness unchanged. It makes fewer searches of its own (2.5 → 0.6 per question) and
+answers faster (22 s → 16 s), so it already fetches the extra text itself. No other feature on this
+page has been tested with it. Raw data: `pilot/logs/ergo_live_a.json` and
+`judge-trial/scores-ergo*` in the 2026-12 hosted-model screen.
 
 ## Features that make the model search again
 
@@ -137,6 +145,9 @@ See [Feature-Matrix Results (2026-09)](feature_matrix_results_2026_09.md) for th
 | Setting | Model | Finding | Evidence |
 |---|---|---|---|
 | Reasoning effort | GPT-5-mini | Keep the default. Low is the fallback if speed matters. `minimal`, `low`, `medium` and `high` are accepted; `none` is rejected | [#844](https://github.com/fasrc/archi/issues/844) |
+| Reasoning effort | Amazon Ergo 1.0 | Fixed; it cannot be tuned. `low` to `max` are accepted and change nothing (AWS model card; confirmed by probes: same thinking-token count at every level). `none` is rejected. Through Bedrock Converse the field is silently ignored | AWS Bedrock model card for Ergo 1.0 |
+| Reply allowance | Amazon Ergo 1.0 | Set at least 8,192 output tokens. It reasons before answering (about 600 to 2,100 thinking tokens per call, billed as output); at 400 the answers come back empty | AWS Bedrock model card for Ergo 1.0 |
+| `temperature` | Amazon Ergo 1.0 through Bedrock Converse | Rejected; omit it | 2026-12 hosted-model screen |
 | Context window in config | all hosted models | Set each model's real window, not 32,768 | [#845](https://github.com/fasrc/archi/issues/845) |
 | `temperature` | Claude Haiku 5.5 through Bedrock Converse | Rejected by the model ("temperature is deprecated"); omit it | [#866](https://github.com/fasrc/archi/issues/866) |
 | Reply allowance for a small check call | Claude Haiku 5.5 | Needs `max_tokens` well above 400: it spends output tokens on thinking, and 11 of 35 replies were cut mid-JSON at 400 | [#868](https://github.com/fasrc/archi/issues/868) |

@@ -31,7 +31,7 @@
 - **THEN** the command exits non-zero, and the output holds `No deployments found. Use 'archi create' to create one.`
 
 ### Requirement: Each name that archi delete lists SHALL be a name that archi delete --name finds
-`archi delete --list` and the missing-name message MUST read the `ARCHI_DIR` directory from the environment when they run, as `DeploymentManager.delete_deployment` does. Each name MUST be the directory name with only its leading `archi-` removed.
+`archi delete --list` and the missing-name message MUST read the `ARCHI_DIR` directory from the environment when they run, as `DeploymentManager.delete_deployment` does. Each name MUST be the directory name with only its leading `archi-` removed. The one exception is a name that is empty or that starts or ends with whitespace (issue #880): the list shows it with `repr()`, and `archi delete --name` refuses it.
 
 #### Scenario: the environment and the module constant differ
 - **WHEN** the `ARCHI_DIR` environment variable names a directory that holds `archi-fromenv`, the module constant `cli_main.ARCHI_DIR` names a directory that holds `archi-fromconstant`, and `archi delete --list` runs

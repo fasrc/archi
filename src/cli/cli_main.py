@@ -30,6 +30,10 @@ from src.cli.source_registry import (
 )
 from src.cli.tools import sources_builder
 from src.cli.tools.config_seed import arm_divergence_refusal, seed_entry
+from src.cli.utils.deployment_name import (
+    display_deployment_name,
+    validate_deployment_name,
+)
 from src.cli.utils.helpers import *
 from src.cli.utils.helpers import (
     _infer_gpu_ids_from_compose,
@@ -67,7 +71,12 @@ def cli():
 
 @click.command()
 @click.option(
-    "--name", "-n", type=str, required=True, help="Name of the archi deployment"
+    "--name",
+    "-n",
+    type=str,
+    required=True,
+    callback=validate_deployment_name,
+    help="Name of the archi deployment",
 )
 @click.option(
     "--config",
@@ -409,7 +418,13 @@ def create(
 
 
 @click.command()
-@click.option("--name", "-n", type=str, help="Name of the archi deployment to delete")
+@click.option(
+    "--name",
+    "-n",
+    type=str,
+    callback=validate_deployment_name,
+    help="Name of the archi deployment to delete",
+)
 @click.option("--rmi", is_flag=True, help="Remove images (--rmi all)")
 @click.option("--rmv", is_flag=True, help="Remove volumes (--volumes)")
 @click.option(
@@ -476,7 +491,7 @@ def delete(
             if deployments:
                 click.echo("Available deployments:")
                 for deployment in deployments:
-                    click.echo(f"  - {deployment}")
+                    click.echo(f"  - {display_deployment_name(deployment)}")
             else:
                 click.echo("No deployments found")
             return
@@ -485,7 +500,9 @@ def delete(
         if not name:
             available = _deployment_names()
             if available:
-                available_str = ", ".join(available)
+                available_str = ", ".join(
+                    display_deployment_name(name) for name in available
+                )
                 raise click.ClickException(
                     f"Please provide a deployment name using --name.\n"
                     f"Available deployments: {available_str}\n"
@@ -497,8 +514,8 @@ def delete(
                     "No deployments found. Use 'archi create' to create one."
                 )
 
-        # Clean the name
-        name = name.strip()
+        # No strip here: the --name callback refuses a name with surrounding
+        # whitespace, so this name is the one that `archi create` used (#880).
 
         # Confirm deletion if removing volumes
         if rmv:
@@ -539,7 +556,12 @@ def delete(
 
 @click.command()
 @click.option(
-    "--name", "-n", type=str, required=True, help="Name of the archi deployment"
+    "--name",
+    "-n",
+    type=str,
+    required=True,
+    callback=validate_deployment_name,
+    help="Name of the archi deployment",
 )
 @click.option(
     "--service",
@@ -780,12 +802,15 @@ def _deployment_dirs(archi_dir: Path) -> List[Path]:
 
 
 def _deployment_names() -> List[str]:
-    """Return the sorted names that ``archi delete --name`` accepts (issue #869).
+    """Return the sorted deployment names under ``ARCHI_DIR`` (issue #869).
 
     Reads ``ARCHI_DIR`` from the environment, as
     ``DeploymentManager.delete_deployment`` does, so that each listed name
     finds its directory. Only the leading ``archi-`` is removed: the
-    deployment ``archi-dev`` is the directory ``archi-archi-dev``.
+    deployment ``archi-dev`` is the directory ``archi-archi-dev``. A name
+    that breaks the deployment-name rule (#880) is returned too, so that a
+    listing can show it with ``display_deployment_name``; ``archi delete
+    --name`` refuses it.
     """
     archi_dir = os.environ.get(
         "ARCHI_DIR", os.path.join(os.path.expanduser("~"), ".archi")
@@ -822,7 +847,12 @@ def list_deployments():
 
 @click.command()
 @click.option(
-    "--name", "-n", type=str, required=True, help="Name of the archi deployment"
+    "--name",
+    "-n",
+    type=str,
+    required=True,
+    callback=validate_deployment_name,
+    help="Name of the archi deployment",
 )
 @click.option(
     "--config", "-c", "config_file", type=str, help="Path to .yaml archi configuration"
@@ -1162,6 +1192,7 @@ def sources():
     "-n",
     type=str,
     default=None,
+    callback=validate_deployment_name,
     help="Deployment name for the --import redeploy hint (required with --import)",
 )
 @click.option(

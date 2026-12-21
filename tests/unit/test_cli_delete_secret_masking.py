@@ -29,9 +29,8 @@ from tests.unit.test_cli_secret_masking import (
 DOWN_STDERR = f"{COMPOSE_STDERR}git token {FAKE_TOKEN}\n"
 
 
-@pytest.mark.parametrize("name", ["smoke", " smoke "])
 def test_delete_masks_the_deployment_secrets_in_compose_down_output(
-    archi_home, monkeypatch, name
+    archi_home, monkeypatch
 ):
     deployment_dir = _write_deployment(archi_home)
     commands = []
@@ -42,7 +41,7 @@ def test_delete_masks_the_deployment_secrets_in_compose_down_output(
 
     monkeypatch.setattr(CommandRunner, "run_streaming", staticmethod(_run_streaming))
 
-    result = CliRunner().invoke(cli_main.delete, ["--name", name])
+    result = CliRunner().invoke(cli_main.delete, ["--name", "smoke"])
 
     assert result.exit_code == 0, result.output
     assert len(commands) == 1 and commands[0].endswith(" down"), commands
