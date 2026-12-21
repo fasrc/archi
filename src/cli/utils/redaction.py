@@ -6,6 +6,7 @@ This module replaces each known secret value wherever it occurs, which is the
 model of ``src.evaluation.qa.oracle.bounded_diagnostic``.
 """
 
+import io
 import re
 from pathlib import Path
 from typing import Iterable, Optional, Tuple
@@ -27,6 +28,14 @@ MIN_SECRET_LENGTH = 8
 # Compose interpolates `$NAME` and `${NAME}` inside a `.env` value, and its
 # warning for an unset name quotes that name, which is a part of the value.
 _COMPOSE_VARIABLE_NAME = re.compile(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)")
+
+# Compose also reads a `KEY: value` line of a `.env` file as `KEY=value`, and
+# python-dotenv does not. The key is a run of the characters that python-dotenv
+# reads in a key, up to the first colon. This is wider than the key rule of
+# compose on purpose: compose prints a line with a bad key in its error.
+_COLON_ASSIGNMENT = re.compile(
+    r"^([ \t]*(?:export[ \t]+)?[^=#:\s]+)[ \t]*:", re.MULTILINE
+)
 
 
 def secret_values_to_mask(values: Optional[Iterable[str]]) -> Tuple[str, ...]:
@@ -98,6 +107,24 @@ def _compose_variable_names(values: Iterable[Optional[str]]) -> list[str]:
     return names
 
 
+def _colon_assignment_values(text: str) -> list[Optional[str]]:
+    """Return the values that compose reads from the `KEY: value` lines of ``text``.
+
+    Each such line is written as `KEY=value`, and python-dotenv reads the
+    changed text in the interpolated and in the literal form, so the quotes,
+    comments and escapes of a colon line follow the rules of a `=` line. A
+    text with no colon line gives no values.
+    """
+    rewritten, count = _COLON_ASSIGNMENT.subn(r"\1=", text)
+    if not count:
+        return []
+    literal = DotEnv(None, stream=io.StringIO(rewritten), interpolate=False)
+    return [
+        *dotenv_values(stream=io.StringIO(rewritten)).values(),
+        *(value for _, value in literal.parse()),
+    ]
+
+
 def deployment_secret_values(deployment_dir: Path) -> Tuple[str, ...]:
     """Return the secret values that the containers of a deployment receive.
 
@@ -120,6 +147,7 @@ def deployment_secret_values(deployment_dir: Path) -> Tuple[str, ...]:
             env_values = [
                 *dotenv_values(env_file).values(),
                 *(value for _, value in literal.parse()),
+                *_colon_assignment_values(env_file.read_text(encoding="utf-8")),
             ]
             values.extend(env_values)
             values.extend(_compose_variable_names(env_values))

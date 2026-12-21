@@ -44,7 +44,7 @@
 
 ## 1. The fix
 
-- [ ] 1.1 Red then green for the `KEY: value` lines, in ONE commit (design D1-D4, D6). Check
+- [x] 1.1 Red then green for the `KEY: value` lines, in ONE commit (design D1-D4, D6). Check
       the SHA-256 sum of the patch against "Measured". The patch is
       `openspec/changes/fix-issue-882-env-colon-assignments/patches/A-redaction.diff`
       (`<p>` below).
