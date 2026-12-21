@@ -134,6 +134,32 @@ when the root is missing:
 TRIAL_BUNDLES_DIR=bundles-unscored bash scripts/submit.sh gpt-oss-120b
 ```
 
+### Reference coverage: a second scorer
+
+`answer_correctness` counts every statement an answer adds beyond the reference as a false
+positive, so a longer correct answer scores lower. `scripts/coverage_score.py` measures the
+other thing: the share of the reference's claims that the answer supports. Statements the
+answer adds are not counted; whether they are backed by the retrieved documents is what
+`faithfulness` already measures, so read the two together.
+
+```bash
+mkdir -m 2777 scores-coverage          # the package owner, once: the job cannot create it
+TRIAL_SCORER_SCRIPT=coverage_score.py TRIAL_BUNDLES_DIR=bundles-coverage \
+  bash scripts/submit.sh gpt-oss-120b
+```
+
+`TRIAL_SCORER_SCRIPT` names a file under `scripts/` (default `trial_score.py`). Give each
+scorer an output root of its own, because a bundle that already has a scores file there is
+skipped; `TRIAL_BUNDLES_DIR=bundles-<x>` scores into `scores-<x>/`. Each reference is split
+into claims once and kept in `<output folder>/reference_claims.json`, so every bundle scored
+into that folder is measured against the same claims: put the arms you want to compare, and
+the reference run, under one bundles folder. The scores file has the usual `scores`,
+`aggregates`, `nan_counts` and `errors`, plus the claims and verdicts of every row under
+`details`. A row with no usable verdict has no score and a reason.
+
+`TRIAL_EXCLUDE=<node>[,<node>]` keeps a job off a node (for example one whose GPU answers
+"CUDA-capable device(s) is/are busy or unavailable").
+
 ## 3. Watch
 
 ```bash
