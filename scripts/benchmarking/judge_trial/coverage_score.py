@@ -112,14 +112,16 @@ class ClaimsCache:
         self._pending[key] = future
         try:
             claims = [str(c).strip() for c in await split(reference) if str(c).strip()]
+            if claims:  # an empty split is not kept: a later run may ask again
+                # Saving is inside the guarded block: a failed save must reach the
+                # rows waiting on this reference, or they would wait forever.
+                claims = self._keep(key, {"reference": reference, "claims": claims})
         except BaseException as exc:
             future.set_exception(exc)
             future.exception()  # mark it retrieved: the caller below re-raises it
             raise
         finally:
             del self._pending[key]
-        if claims:  # an empty split is not kept: a later run may ask again
-            claims = self._keep(key, {"reference": reference, "claims": claims})
         future.set_result(claims)
         return list(claims)
 

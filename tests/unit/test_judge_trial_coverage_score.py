@@ -174,6 +174,29 @@ def test_a_job_does_not_drop_claims_another_job_saved(tmp_path):
     ]
 
 
+def test_a_failed_save_reaches_every_row_waiting_on_that_reference(monkeypatch):
+    """A save that fails must not leave rows that share the reference waiting forever."""
+    cache = cs.ClaimsCache(None)
+
+    def full_disk(key, entry):
+        raise OSError("disk quota exceeded")
+
+    monkeypatch.setattr(cache, "_keep", full_disk)
+
+    async def split(reference):
+        await asyncio.sleep(0)  # let the second row start waiting on the first
+        return ["a", "b"]
+
+    async def both():
+        rows = [cache.claims("a. b", split), cache.claims("a. b", split)]
+        return await asyncio.wait_for(
+            asyncio.gather(*rows, return_exceptions=True), timeout=5
+        )
+
+    results = asyncio.run(both())
+    assert [type(r) for r in results] == [OSError, OSError]
+
+
 def test_an_unreadable_claims_file_is_refused(tmp_path):
     path = tmp_path / "reference_claims.json"
     path.write_text("{not json")
