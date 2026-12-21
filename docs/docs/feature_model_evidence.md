@@ -88,6 +88,14 @@ not matter whether the text is cut by headings or by a plain window
 | Show the matched passage of every result (was: first 800 characters of the block, 4 of 5 results) | Not tested | Not tested | Not tested | Not tested | **Confirmed** with [#669](https://github.com/fasrc/archi/issues/669): faithfulness +0.089, golden set. This is the current default. | none | [#672](https://github.com/fasrc/archi/issues/672) |
 | Heading-based section around the match | **No effect beyond a plain window of the same size** (offline: 0.73 by heading against 0.73 by window at about 21,000 characters; whole block 0.79 at 31,000). Not run live. | same | same | same | Not tested | needs the page text at answer time, and a cap: sections range from a few hundred to 229,000 characters | [#873](https://github.com/fasrc/archi/issues/873) |
 
+**How to turn whole parent blocks on.** Set `services.chat_app.forced_retrieval_whole_blocks: true`
+([#883](https://github.com/fasrc/archi/issues/883)). It applies to the forced first search only; a search the
+model makes itself still shows 1,200-character passages. It is off unless declared. The numbers in the table
+came from an experiment that showed whole blocks on every search. Run as standard benchmark arms with the
+setting (2026-12-21, 35 questions, pinned judge), Gemma 4 26B went from 0.489 to 0.601 coverage (+0.111 ± 0.051)
+and Gemma 4 31B from 0.479 to 0.618 (+0.138 ± 0.050), level with Qwen 3.6 on the V100s (0.608). Faithfulness
+held (0.819 and 0.763). Input tokens rose from about 3,200 to about 9,800 per question with no slowdown.
+
 **Amazon Ergo 1.0** (a model that follows up; one 35-question run, 2026-12-20): the whole parent
 block has **no effect**. Coverage 0.64 unchanged, +0.05 ± 0.04 with whole blocks; faithfulness and
 answer correctness unchanged. It makes fewer searches of its own (2.5 → 0.6 per question) and
