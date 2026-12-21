@@ -150,3 +150,150 @@ def test_an_overridden_assignment_is_masked_too(tmp_path, first_line, text, form
         assert form not in masked, masked
     assert REDACTED in masked
     assert "secondvalue99999" in values
+
+
+# Issue #882: Docker Compose also reads a `KEY: value` line of a `.env` file,
+# and python-dotenv does not. For each line below, `docker compose config`
+# (Docker Compose 5.6.1, 2026-12-21) read the value on the right.
+COLON_LINES = [
+    ("B: pa$word12345678", "pa$word12345678"),
+    ("B: 'quotedvalue123'", "quotedvalue123"),
+    ('B: "quotedvalue123"', "quotedvalue123"),
+    ("B: value12345678 # comment", "value12345678"),
+    ("B: value12345678#nocomment", "value12345678#nocomment"),
+    ("B:value12345678", "value12345678"),
+    ("B : value12345678", "value12345678"),
+    ("export B: value12345678", "value12345678"),
+    ("  B: lead12345678", "lead12345678"),
+    ("B: abc=def12345678", "abc=def12345678"),
+    ('B: "multi\nline12345678"', "multi\nline12345678"),
+]
+
+
+@pytest.mark.parametrize(
+    ("line", "value"),
+    COLON_LINES,
+    ids=[
+        "unquoted",
+        "single-quoted",
+        "double-quoted",
+        "inline-comment",
+        "hash-without-space",
+        "no-space",
+        "space-before-colon",
+        "export",
+        "leading-space",
+        "equals-in-value",
+        "multi-line",
+    ],
+)
+def test_a_colon_line_gives_the_value_that_compose_reads(tmp_path, line, value):
+    values = deployment_secret_values(_deployment(tmp_path, f"{line}\n"))
+
+    assert value in values
+
+
+def test_a_colon_line_masks_the_name_that_compose_quotes(tmp_path):
+    values = deployment_secret_values(_deployment(tmp_path, "B: pa$word12345678\n"))
+
+    masked = mask_secret_values('The "word12345678" variable is not set.', values)
+
+    assert "word12345678" in values
+    assert REDACTED in masked
+    assert "word12345678" not in masked
+
+
+def test_a_colon_line_keeps_the_literal_and_interpolated_forms(tmp_path):
+    values = deployment_secret_values(
+        _deployment(tmp_path, "C: raw${UNSET_X}tail12345\n")
+    )
+
+    assert "raw${UNSET_X}tail12345" in values
+    assert "rawtail12345" in values
+
+
+def test_a_colon_line_that_compose_rejects_is_masked_in_its_error(tmp_path):
+    # Docker Compose 5.6.1 refused this key and printed the whole line.
+    text = (
+        "failed to read .env: line 1: unexpected character "
+        '"/" in variable name "B/C: slash12345678"'
+    )
+
+    values = deployment_secret_values(_deployment(tmp_path, "B/C: slash12345678\n"))
+
+    masked = mask_secret_values(text, values)
+    assert "slash12345678" not in masked
+    assert REDACTED in masked
+
+
+@pytest.mark.parametrize(
+    ("env_text", "expected"),
+    [
+        (
+            "URL=http://user:pass12345678@host\n",
+            ("http://user:pass12345678@host",),
+        ),
+        ("# NOTE: commentvalue123\n", ()),
+        (
+            'B="first-line-abc\nlabel: sample12345"\n',
+            (
+                "first-line-abc\nlabel: sample12345",
+                "label: sample12345",
+                "first-line-abc",
+            ),
+        ),
+    ],
+    ids=[
+        "colon-inside-an-equals-line",
+        "colon-inside-a-comment",
+        "colon-inside-a-multi-line-equals-value",
+    ],
+)
+def test_a_colon_that_starts_no_assignment_adds_no_value(tmp_path, env_text, expected):
+    values = deployment_secret_values(_deployment(tmp_path, env_text))
+
+    assert values == expected
+
+
+def test_a_colon_line_inside_a_multi_line_colon_value_is_masked(tmp_path):
+    # Docker Compose 5.6.1 read this value with its second line unchanged and
+    # printed it so in `docker compose config` (PR #885 review). Only the first
+    # line starts an assignment, so only its colon reads as `=`.
+    env_text = 'B: "first-line-abc\nlabel: sample12345\nlast-line-xyz"\n'
+    compose_config = (
+        "      S: |-\n"
+        "        first-line-abc\n"
+        "        label: sample12345\n"
+        "        last-line-xyz\n"
+    )
+
+    values = deployment_secret_values(_deployment(tmp_path, env_text))
+
+    masked = mask_secret_values(compose_config, values)
+    assert "first-line-abc\nlabel: sample12345\nlast-line-xyz" in values
+    assert "sample12345" not in masked, masked
+    assert not [value for value in values if "label=" in value], values
+
+
+def test_restart_masks_the_name_from_a_colon_line(archi_home, monkeypatch):
+    deployment_dir = _deployment(archi_home / "archi-smoke", "B: pa$word12345678\n")
+    (deployment_dir / "compose.yaml").write_text(
+        yaml.safe_dump({"services": {"chatbot": {}}})
+    )
+    monkeypatch.setattr(cli_main, "check_docker_available", lambda: True)
+
+    def _run_streaming(command, cwd=None, **kwargs):
+        return "", f"{COMPOSE_WARNING}\nError: exit 1\n", 1
+
+    monkeypatch.setattr(CommandRunner, "run_streaming", staticmethod(_run_streaming))
+
+    result = CliRunner().invoke(
+        cli_main.restart, ["--name", "smoke", "--service", "chatbot", "--no-build"]
+    )
+
+    error = result.exception
+    assert isinstance(error, DeploymentError), repr(error)
+    assert "word12345678" not in result.output
+    assert "word12345678" not in str(error)
+    assert "word12345678" not in error.stderr
+    assert f'The \\"{REDACTED}\\" variable is not set' in error.stderr
