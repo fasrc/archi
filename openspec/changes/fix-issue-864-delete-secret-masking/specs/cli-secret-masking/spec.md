@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: archi delete SHALL never print a known secret value of the deployment that it deletes
-`archi delete --name <n>` MUST give the `DeploymentManager` that runs `delete_deployment` the values of the deployment's own `.env` file and `secrets/*.txt` files, read from the directory that `delete_deployment` stops and removes, after the name is stripped and after the `--rmv` confirmation. It MUST mask those values in the text of any exception in its error message and in the traceback that it prints. A file that cannot be read MUST NOT stop the delete.
+`archi delete --name <n>` MUST give the `DeploymentManager` that runs `delete_deployment` the values of the deployment's own `.env` file and `secrets/*.txt` files, read from the directory that `delete_deployment` stops and removes, after the `--rmv` confirmation. (Issue #880 removed the strip of the name: a name with surrounding whitespace is now refused before the command reads any file.) It MUST mask those values in the text of any exception in its error message and in the traceback that it prints. A file that cannot be read MUST NOT stop the delete.
 
 `archi delete --list`, and `archi delete` with no `--name`, MUST read no secret file and MUST build their `DeploymentManager` with no secret values, as before this change. When a failure occurs before the name is known, the error handling MUST still run with no values to mask.
 
@@ -11,8 +11,9 @@
 - **AND** the deployment directory is still removed
 
 #### Scenario: the name has surrounding whitespace
-- **WHEN** `archi delete --name " smoke "` runs on the same deployment and `compose down` fails in the same way
-- **THEN** the command output holds neither value
+- **WHEN** `archi delete --name " smoke "` runs on the same deployment
+- **THEN** the command exits 2 before it reads a secret file or runs `compose down` (issue #880)
+- **AND** the command output holds neither value
 
 #### Scenario: a secret file changes while the --rmv confirmation waits
 - **WHEN** `archi delete --name smoke --rmv` runs, `secrets/git_token.txt` gets a new value of 8 or more characters before the user confirms, and `compose down` then fails with stderr that quotes the new value

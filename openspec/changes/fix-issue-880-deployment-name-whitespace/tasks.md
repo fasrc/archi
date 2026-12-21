@@ -51,7 +51,7 @@
 
 ## 1. Refuse a whitespace name at every --name option
 
-- [ ] 1.1 Red then green for the name rule, in ONE commit (design D1-D6). Check the SHA-256
+- [x] 1.1 Red then green for the name rule, in ONE commit (design D1-D6). Check the SHA-256
       sums of both patches against "Measured". Call them `<A>` =
       `openspec/changes/fix-issue-880-deployment-name-whitespace/patches/A-tests-and-name-rule.diff`
       and `<B>` =

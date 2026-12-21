@@ -114,6 +114,8 @@ archi delete -n my-archi --rmi
 
 **Secret values in output:** `archi delete` replaces each value in the deployment's own `.env` file and `secrets/*.txt` files with `[REDACTED]`, in the compose output that it logs (for example the `compose down` warning) and in its error message and traceback. The rules of the "Secret values in output" note under `archi create` apply, for example the 8-character minimum.
 
+**Deployment names:** a `--name` value must not be empty and must not start or end with whitespace. `archi create`, `archi delete`, `archi restart`, `archi evaluate` and `archi sources build` refuse such a name before they do any work, so that `--name "alpha "` can never select the deployment `alpha`. An older `archi create` can have made a deployment directory with such a name. `archi delete --list` shows that name in quotes, for example `'alpha '`, and `archi delete --name` refuses it. To remove that deployment, run `docker compose down` (or `podman compose down`) in its directory, then delete the directory.
+
 ---
 
 ### `archi restart`
