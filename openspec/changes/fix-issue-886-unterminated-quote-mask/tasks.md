@@ -78,7 +78,7 @@
       grep outputs in the commit body. Message first line:
       `fix(cli): mask the first line of an unterminated quoted .env value (#886)`.
 
-- [ ] 1.2 The docs note (design D5). Check the SHA-256 sum of
+- [x] 1.2 The docs note (design D5). Check the SHA-256 sum of
       `openspec/changes/fix-issue-886-unterminated-quote-mask/patches/B-docs.diff` against
       "Measured", run `git apply --check -p1` on it, then `git apply -p1` on it. It changes
       only `docs/docs/cli_reference.md`: 1 line under "Secret values in output" of
