@@ -38,6 +38,15 @@ _COMPOSE_VARIABLE_NAME = re.compile(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)")
 # a line inside a quoted multi-line value keeps its colon.
 _COLON_ASSIGNMENT = re.compile(r"\s*(?:export[ \t]+)?[^=#:\s]+([ \t]*:)")
 
+# A statement that python-dotenv cannot parse and that starts as an assignment
+# whose value opens with a quote. Compose refuses a quoted value with no closing
+# quote and prints the rest of its first line in the error, so group 1 is that
+# rest. The key is a run of the characters that python-dotenv reads in a key, as
+# for `_COLON_ASSIGNMENT`, because compose prints a line with a bad key whole.
+_UNTERMINATED_QUOTE = re.compile(
+    r"\s*(?:export[ \t]+)?[^=#\s]+[ \t]*=[ \t]*['\"]([^\r\n]*)"
+)
+
 
 def secret_values_to_mask(values: Optional[Iterable[str]]) -> Tuple[str, ...]:
     """Return the distinct values that ``mask_secret_values`` replaces, longest first.
@@ -149,6 +158,24 @@ def _colon_assignment_values(text: str) -> list[Optional[str]]:
     ]
 
 
+def _unterminated_quote_values(text: str) -> list[str]:
+    """Return the first line of each quoted value that python-dotenv cannot parse.
+
+    python-dotenv gives no key and no value for a statement whose quoted value
+    has no closing quote, but compose prints the first line of that value in
+    its error. The statements are read with each `KEY: value` statement
+    written as `KEY=value`, as compose reads them. The text after the opening
+    quote, up to the end of that line, is the value.
+    """
+    rewritten, _ = _rewrite_colon_assignments(text)
+    values = []
+    for binding in parse_stream(io.StringIO(rewritten)):
+        match = _UNTERMINATED_QUOTE.match(binding.original.string)
+        if binding.error and match:
+            values.append(match.group(1))
+    return values
+
+
 def deployment_secret_values(deployment_dir: Path) -> Tuple[str, ...]:
     """Return the secret values that the containers of a deployment receive.
 
@@ -172,6 +199,7 @@ def deployment_secret_values(deployment_dir: Path) -> Tuple[str, ...]:
                 *dotenv_values(env_file).values(),
                 *(value for _, value in literal.parse()),
                 *_colon_assignment_values(env_file.read_text(encoding="utf-8")),
+                *_unterminated_quote_values(env_file.read_text(encoding="utf-8")),
             ]
             values.extend(env_values)
             values.extend(_compose_variable_names(env_values))

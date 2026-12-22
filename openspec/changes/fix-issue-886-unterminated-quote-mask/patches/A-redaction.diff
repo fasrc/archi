@@ -1,0 +1,170 @@
+diff --git a/src/cli/utils/redaction.py b/src/cli/utils/redaction.py
+index 7ac8c115..98c8346b 100644
+--- a/src/cli/utils/redaction.py
++++ b/src/cli/utils/redaction.py
+@@ -38,6 +38,15 @@ _COMPOSE_VARIABLE_NAME = re.compile(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)")
+ # a line inside a quoted multi-line value keeps its colon.
+ _COLON_ASSIGNMENT = re.compile(r"\s*(?:export[ \t]+)?[^=#:\s]+([ \t]*:)")
+ 
++# A statement that python-dotenv cannot parse and that starts as an assignment
++# whose value opens with a quote. Compose refuses a quoted value with no closing
++# quote and prints the rest of its first line in the error, so group 1 is that
++# rest. The key is a run of the characters that python-dotenv reads in a key, as
++# for `_COLON_ASSIGNMENT`, because compose prints a line with a bad key whole.
++_UNTERMINATED_QUOTE = re.compile(
++    r"\s*(?:export[ \t]+)?[^=#\s]+[ \t]*=[ \t]*['\"]([^\r\n]*)"
++)
++
+ 
+ def secret_values_to_mask(values: Optional[Iterable[str]]) -> Tuple[str, ...]:
+     """Return the distinct values that ``mask_secret_values`` replaces, longest first.
+@@ -149,6 +158,24 @@ def _colon_assignment_values(text: str) -> list[Optional[str]]:
+     ]
+ 
+ 
++def _unterminated_quote_values(text: str) -> list[str]:
++    """Return the first line of each quoted value that python-dotenv cannot parse.
++
++    python-dotenv gives no key and no value for a statement whose quoted value
++    has no closing quote, but compose prints the first line of that value in
++    its error. The statements are read with each `KEY: value` statement
++    written as `KEY=value`, as compose reads them. The text after the opening
++    quote, up to the end of that line, is the value.
++    """
++    rewritten, _ = _rewrite_colon_assignments(text)
++    values = []
++    for binding in parse_stream(io.StringIO(rewritten)):
++        match = _UNTERMINATED_QUOTE.match(binding.original.string)
++        if binding.error and match:
++            values.append(match.group(1))
++    return values
++
++
+ def deployment_secret_values(deployment_dir: Path) -> Tuple[str, ...]:
+     """Return the secret values that the containers of a deployment receive.
+ 
+@@ -172,6 +199,7 @@ def deployment_secret_values(deployment_dir: Path) -> Tuple[str, ...]:
+                 *dotenv_values(env_file).values(),
+                 *(value for _, value in literal.parse()),
+                 *_colon_assignment_values(env_file.read_text(encoding="utf-8")),
++                *_unterminated_quote_values(env_file.read_text(encoding="utf-8")),
+             ]
+             values.extend(env_values)
+             values.extend(_compose_variable_names(env_values))
+diff --git a/tests/unit/test_redaction_compose_fragments.py b/tests/unit/test_redaction_compose_fragments.py
+index 4297950b..9accdb15 100644
+--- a/tests/unit/test_redaction_compose_fragments.py
++++ b/tests/unit/test_redaction_compose_fragments.py
+@@ -297,3 +297,112 @@ def test_restart_masks_the_name_from_a_colon_line(archi_home, monkeypatch):
+     assert "word12345678" not in str(error)
+     assert "word12345678" not in error.stderr
+     assert f'The \\"{REDACTED}\\" variable is not set' in error.stderr
++
++
++# Issue #886: python-dotenv gives no key and no value for a statement whose
++# quoted value has no closing quote, but Docker Compose refuses the file and
++# prints the first line of that value. For each line below (followed by the
++# line `C=ok`), Docker Compose 5.6.1 (2026-12-22) printed
++# `failed to read <dir>/.env: line 3: unterminated quoted value <printed>`.
++UNTERMINATED_LINES = [
++    ('B="unterm12345678', "unterm12345678", '"unterm12345678'),
++    ("B='unterm12345678", "unterm12345678", "'unterm12345678"),
++    ('B: "unterm12345678', "unterm12345678", '"unterm12345678'),
++    ("B: 'unterm12345678", "unterm12345678", "'unterm12345678"),
++    ('B:"unterm12345678', "unterm12345678", '"unterm12345678'),
++    ('B = "unterm12345678', "unterm12345678", '"unterm12345678'),
++    ('export B="unterm12345678', "unterm12345678", '"unterm12345678'),
++    ('  B="lead12345678', "lead12345678", '"lead12345678'),
++    ('B="line-one-secret\nline-two-secret', "line-one-secret", '"line-one-secret'),
++]
++
++
++@pytest.mark.parametrize(
++    ("line", "value", "printed"),
++    UNTERMINATED_LINES,
++    ids=[
++        "double-quoted",
++        "single-quoted",
++        "colon-double-quoted",
++        "colon-single-quoted",
++        "colon-no-space",
++        "spaces-around-equals",
++        "export",
++        "leading-space",
++        "multi-line",
++    ],
++)
++def test_an_unterminated_quoted_value_is_masked_in_the_compose_error(
++    tmp_path, line, value, printed
++):
++    text = f"failed to read .env: line 3: unterminated quoted value {printed}"
++
++    values = deployment_secret_values(_deployment(tmp_path, f"{line}\nC=ok\n"))
++
++    masked = mask_secret_values(text, values)
++    assert value in values
++    assert REDACTED in masked
++    assert value not in masked, masked
++
++
++def test_an_unterminated_value_with_a_key_that_compose_rejects_is_masked(tmp_path):
++    # Docker Compose 5.6.1 refused this key and printed the whole line.
++    text = (
++        "failed to read .env: line 1: unexpected character "
++        '"/" in variable name "B/C=\\"slash12345678"'
++    )
++
++    values = deployment_secret_values(
++        _deployment(tmp_path, 'B/C="slash12345678\nC=ok\n')
++    )
++
++    masked = mask_secret_values(text, values)
++    assert "slash12345678" not in masked, masked
++    assert REDACTED in masked
++
++
++@pytest.mark.parametrize(
++    ("env_text", "expected"),
++    [
++        ('B="closed12345678"\nC=ok\n', ("closed12345678",)),
++        ("B: 'closed12345678'\nC=ok\n", ("closed12345678",)),
++        ('B="short\nC=ok\n', ()),
++    ],
++    ids=["closed-quote", "colon-closed-quote", "shorter-than-8"],
++)
++def test_a_closed_or_short_quoted_value_gives_the_values_of_today(
++    tmp_path, env_text, expected
++):
++    values = deployment_secret_values(_deployment(tmp_path, env_text))
++
++    assert values == expected
++
++
++def test_restart_masks_an_unterminated_quoted_value(archi_home, monkeypatch):
++    deployment_dir = _deployment(
++        archi_home / "archi-smoke", 'A=first12345678\nB="unterm12345678\nC=ok\n'
++    )
++    (deployment_dir / "compose.yaml").write_text(
++        yaml.safe_dump({"services": {"chatbot": {}}})
++    )
++    monkeypatch.setattr(cli_main, "check_docker_available", lambda: True)
++    compose_error = (
++        f"failed to read {deployment_dir}/.env: line 4: "
++        'unterminated quoted value "unterm12345678'
++    )
++
++    def _run_streaming(command, cwd=None, **kwargs):
++        return "", f"{compose_error}\n", 1
++
++    monkeypatch.setattr(CommandRunner, "run_streaming", staticmethod(_run_streaming))
++
++    result = CliRunner().invoke(
++        cli_main.restart, ["--name", "smoke", "--service", "chatbot", "--no-build"]
++    )
++
++    error = result.exception
++    assert isinstance(error, DeploymentError), repr(error)
++    assert "unterm12345678" not in result.output
++    assert "unterm12345678" not in str(error)
++    assert "unterm12345678" not in error.stderr
++    assert f'unterminated quoted value "{REDACTED}' in error.stderr

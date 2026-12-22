@@ -297,3 +297,112 @@ def test_restart_masks_the_name_from_a_colon_line(archi_home, monkeypatch):
     assert "word12345678" not in str(error)
     assert "word12345678" not in error.stderr
     assert f'The \\"{REDACTED}\\" variable is not set' in error.stderr
+
+
+# Issue #886: python-dotenv gives no key and no value for a statement whose
+# quoted value has no closing quote, but Docker Compose refuses the file and
+# prints the first line of that value. For each line below (followed by the
+# line `C=ok`), Docker Compose 5.6.1 (2026-12-22) printed
+# `failed to read <dir>/.env: line 3: unterminated quoted value <printed>`.
+UNTERMINATED_LINES = [
+    ('B="unterm12345678', "unterm12345678", '"unterm12345678'),
+    ("B='unterm12345678", "unterm12345678", "'unterm12345678"),
+    ('B: "unterm12345678', "unterm12345678", '"unterm12345678'),
+    ("B: 'unterm12345678", "unterm12345678", "'unterm12345678"),
+    ('B:"unterm12345678', "unterm12345678", '"unterm12345678'),
+    ('B = "unterm12345678', "unterm12345678", '"unterm12345678'),
+    ('export B="unterm12345678', "unterm12345678", '"unterm12345678'),
+    ('  B="lead12345678', "lead12345678", '"lead12345678'),
+    ('B="line-one-secret\nline-two-secret', "line-one-secret", '"line-one-secret'),
+]
+
+
+@pytest.mark.parametrize(
+    ("line", "value", "printed"),
+    UNTERMINATED_LINES,
+    ids=[
+        "double-quoted",
+        "single-quoted",
+        "colon-double-quoted",
+        "colon-single-quoted",
+        "colon-no-space",
+        "spaces-around-equals",
+        "export",
+        "leading-space",
+        "multi-line",
+    ],
+)
+def test_an_unterminated_quoted_value_is_masked_in_the_compose_error(
+    tmp_path, line, value, printed
+):
+    text = f"failed to read .env: line 3: unterminated quoted value {printed}"
+
+    values = deployment_secret_values(_deployment(tmp_path, f"{line}\nC=ok\n"))
+
+    masked = mask_secret_values(text, values)
+    assert value in values
+    assert REDACTED in masked
+    assert value not in masked, masked
+
+
+def test_an_unterminated_value_with_a_key_that_compose_rejects_is_masked(tmp_path):
+    # Docker Compose 5.6.1 refused this key and printed the whole line.
+    text = (
+        "failed to read .env: line 1: unexpected character "
+        '"/" in variable name "B/C=\\"slash12345678"'
+    )
+
+    values = deployment_secret_values(
+        _deployment(tmp_path, 'B/C="slash12345678\nC=ok\n')
+    )
+
+    masked = mask_secret_values(text, values)
+    assert "slash12345678" not in masked, masked
+    assert REDACTED in masked
+
+
+@pytest.mark.parametrize(
+    ("env_text", "expected"),
+    [
+        ('B="closed12345678"\nC=ok\n', ("closed12345678",)),
+        ("B: 'closed12345678'\nC=ok\n", ("closed12345678",)),
+        ('B="short\nC=ok\n', ()),
+    ],
+    ids=["closed-quote", "colon-closed-quote", "shorter-than-8"],
+)
+def test_a_closed_or_short_quoted_value_gives_the_values_of_today(
+    tmp_path, env_text, expected
+):
+    values = deployment_secret_values(_deployment(tmp_path, env_text))
+
+    assert values == expected
+
+
+def test_restart_masks_an_unterminated_quoted_value(archi_home, monkeypatch):
+    deployment_dir = _deployment(
+        archi_home / "archi-smoke", 'A=first12345678\nB="unterm12345678\nC=ok\n'
+    )
+    (deployment_dir / "compose.yaml").write_text(
+        yaml.safe_dump({"services": {"chatbot": {}}})
+    )
+    monkeypatch.setattr(cli_main, "check_docker_available", lambda: True)
+    compose_error = (
+        f"failed to read {deployment_dir}/.env: line 4: "
+        'unterminated quoted value "unterm12345678'
+    )
+
+    def _run_streaming(command, cwd=None, **kwargs):
+        return "", f"{compose_error}\n", 1
+
+    monkeypatch.setattr(CommandRunner, "run_streaming", staticmethod(_run_streaming))
+
+    result = CliRunner().invoke(
+        cli_main.restart, ["--name", "smoke", "--service", "chatbot", "--no-build"]
+    )
+
+    error = result.exception
+    assert isinstance(error, DeploymentError), repr(error)
+    assert "unterm12345678" not in result.output
+    assert "unterm12345678" not in str(error)
+    assert "unterm12345678" not in error.stderr
+    assert f'unterminated quoted value "{REDACTED}' in error.stderr
