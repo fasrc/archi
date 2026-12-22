@@ -44,7 +44,7 @@
 
 ## 1. The fix
 
-- [ ] 1.1 Red then green for the unterminated quoted values, in ONE commit (design D1-D4,
+- [x] 1.1 Red then green for the unterminated quoted values, in ONE commit (design D1-D4,
       D6). Check the SHA-256 sum of the patch against "Measured". The patch is
       `openspec/changes/fix-issue-886-unterminated-quote-mask/patches/A-redaction.diff`
       (`<p>` below).
