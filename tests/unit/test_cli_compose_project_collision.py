@@ -14,6 +14,8 @@ and NUL.
 no records. These tests read `result.output`.
 """
 
+from pathlib import Path
+
 import click
 import pytest
 from click.testing import CliRunner
@@ -318,3 +320,52 @@ def test_evaluate_runs_past_the_check_with_no_collision(
     assert result.exit_code == 1, result.output
     assert len(calls) == 1, calls
     assert "compose project name" not in result.output, result.output
+
+
+def test_an_unrelated_entry_that_cannot_be_inspected_does_not_stop_the_scan(
+    archi_home, monkeypatch
+):
+    # On Python 3.11, is_dir() raises PermissionError for a link into a tree
+    # that the user can not search. Such an entry can never share the project
+    # of "alpha", so the scan must not look at it (round 2 of the #895 review).
+    _add_deployments(archi_home, ["alpha"])
+    (archi_home / "archive").mkdir()
+    real_is_dir = Path.is_dir
+
+    def _is_dir(path):
+        if path.name == "archive":
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_is_dir(path)
+
+    monkeypatch.setattr(Path, "is_dir", _is_dir)
+
+    assert colliding_deployment_dirs(archi_home, "alpha") == []
+
+
+def test_a_matching_entry_that_cannot_be_inspected_is_refused(archi_home, monkeypatch):
+    _add_deployments(archi_home, ["alpha"])
+    (archi_home / "archi-Alpha").mkdir()
+    real_is_dir = Path.is_dir
+
+    def _is_dir(path):
+        if path.name == "archi-Alpha":
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_is_dir(path)
+
+    monkeypatch.setattr(Path, "is_dir", _is_dir)
+
+    assert colliding_deployment_dirs(archi_home, "alpha") == [
+        archi_home / "archi-Alpha"
+    ]
+
+
+def test_a_second_name_of_the_same_directory_is_not_a_collision(archi_home):
+    # On a case-insensitive file system, archi-alpha and archi-Alpha are one
+    # directory. A symlink gives the same two names on Linux. Compose runs one
+    # deployment there, so a refusal would tell the operator to remove the
+    # only directory (round 2 of the #895 review).
+    _add_deployments(archi_home, ["Alpha"])
+    (archi_home / "archi-alpha").symlink_to(archi_home / "archi-Alpha")
+
+    assert colliding_deployment_dirs(archi_home, "alpha") == []
+    assert colliding_deployment_dirs(archi_home, "Alpha") == []

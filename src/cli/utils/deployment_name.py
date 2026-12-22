@@ -100,21 +100,39 @@ def compose_project_name(name: str) -> str:
 def colliding_deployment_dirs(archi_dir: Path, name: str) -> List[Path]:
     """Return the other directories under ``archi_dir`` with the project of ``name``.
 
-    The directory ``archi-<name>`` itself is not in the list. Each other
+    The directory ``archi-<name>`` itself is not in the list, also under a
+    second name (a case-insensitive file system, or a symlink). Each other
     directory whose compose project name is ``compose_project_name(name)`` is,
-    sorted. A missing ``archi_dir`` gives an empty list.
+    sorted. The name is compared first, so that an entry of another project
+    is never inspected. An entry of the same project that cannot be inspected
+    is in the list. A missing ``archi_dir`` gives an empty list.
     """
     if not archi_dir.is_dir():
         return []
     project = compose_project_name(name)
-    own = f"archi-{name}"
+    own = archi_dir / f"archi-{name}"
     return sorted(
         entry
         for entry in archi_dir.iterdir()
-        if entry.name != own
-        and entry.is_dir()
+        if entry.name != own.name
         and normalize_project_name(entry.name) == project
+        and _is_other_directory(entry, own)
     )
+
+
+def _is_other_directory(entry: Path, own: Path) -> bool:
+    """Return True when ``entry`` is a directory other than ``own``.
+
+    An ``OSError`` gives True, so that the caller refuses an entry of the same
+    project that it cannot inspect (on Python 3.11, ``is_dir`` can raise
+    ``PermissionError``).
+    """
+    try:
+        if not entry.is_dir():
+            return False
+        return not (own.exists() and entry.samefile(own))
+    except OSError:
+        return True
 
 
 def refuse_project_collision(archi_dir: Path, name: str) -> None:
