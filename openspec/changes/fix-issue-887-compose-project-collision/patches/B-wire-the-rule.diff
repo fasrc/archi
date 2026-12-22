@@ -1,0 +1,112 @@
+diff --git a/docs/docs/cli_reference.md b/docs/docs/cli_reference.md
+index 646d873b..37f30a8d 100644
+--- a/docs/docs/cli_reference.md
++++ b/docs/docs/cli_reference.md
+@@ -116,6 +116,8 @@ archi delete -n my-archi --rmi
+ 
+ **Deployment names:** a `--name` value must not be empty and must not start or end with whitespace. `archi create`, `archi delete`, `archi restart`, `archi evaluate` and `archi sources build` refuse such a name before they do any work, so that `--name "alpha "` can never select the deployment `alpha`. An older `archi create` can have made a deployment directory with such a name. `archi delete --list` shows that name in quotes, for example `'alpha '`, and `archi delete --name` refuses it. Do not run `docker compose` or `podman compose` in that directory: compose removes the whitespace from the project name, so in the directory `archi-alpha ` it acts on the project `archi-alpha`, which is the deployment `alpha`. To remove the legacy deployment, list each container of that project with the directory that compose made it from: `docker ps -a --filter label=com.docker.compose.project=archi-alpha --format '{{.Names}} {{printf "%q" (.Label "com.docker.compose.project.working_dir")}}'` (`podman ps -a` takes the same options). A `docker ps` filter on the directory label does not find a directory whose name ends with whitespace. Remove with `docker rm -f` (or `podman rm -f`) only the containers whose quoted directory shows the whitespace, then delete the directory.
+ 
++**Compose project names:** compose names a project after the directory of its compose file. It changes the name to lowercase and removes each character that is not `a-z`, `0-9`, `-` or `_`. So `archi-Alpha`, `archi-alpha.` and `archi-alpha` are all the project `archi-alpha`, and a compose command in one of these directories acts on the containers of the others. `archi create`, `archi delete`, `archi restart` and `archi evaluate` refuse a `--name` when another directory under `ARCHI_DIR` gives the same project name, and the message names each directory. This includes a legacy directory such as `archi-alpha `: while it exists, `archi delete --name alpha` refuses. A `--name` value must also not hold `/` or a NUL character, so that a name such as `alpha/.` can not select the directory of another name. Before you run the command again, decide which directory to keep. Remove the other directory and its containers with the steps above: list the containers of the project with their directory, and remove only the containers that show the directory that you remove.
++
+ ---
+ 
+ ### `archi restart`
+diff --git a/openspec/changes/fix-issue-880-deployment-name-whitespace/specs/cli-deployment-names/spec.md b/openspec/changes/fix-issue-880-deployment-name-whitespace/specs/cli-deployment-names/spec.md
+index d40924c7..955e38a0 100644
+--- a/openspec/changes/fix-issue-880-deployment-name-whitespace/specs/cli-deployment-names/spec.md
++++ b/openspec/changes/fix-issue-880-deployment-name-whitespace/specs/cli-deployment-names/spec.md
+@@ -7,7 +7,7 @@ The `--name` option of `archi create`, `archi delete`, `archi restart`, `archi e
+ - **WHEN** `ARCHI_DIR` holds `archi-alpha` and `archi-alpha `, and `archi delete --name "alpha "` runs
+ - **THEN** the command exits 2 and its output holds the rule
+ - **AND** `DeploymentManager.delete_deployment` is not called, and both directories still exist
+-- **AND** `archi delete --name alpha` with the same setup calls `delete_deployment` with `alpha`
++- **AND** after `archi-alpha ` is removed, `archi delete --name alpha` calls `delete_deployment` with `alpha` (while `archi-alpha ` exists, the compose project rule of #887 refuses it)
+ 
+ #### Scenario: create refuses before any work
+ - **WHEN** `archi create --name "alpha " -c x.yaml --dry` runs
+diff --git a/src/cli/cli_main.py b/src/cli/cli_main.py
+index dd66afec..f65d656d 100644
+--- a/src/cli/cli_main.py
++++ b/src/cli/cli_main.py
+@@ -32,6 +32,7 @@ from src.cli.tools import sources_builder
+ from src.cli.tools.config_seed import arm_divergence_refusal, seed_entry
+ from src.cli.utils.deployment_name import (
+     display_deployment_name,
++    refuse_project_collision,
+     validate_deployment_name,
+ )
+ from src.cli.utils.helpers import *
+@@ -202,6 +203,8 @@ def create(
+         # anything. The destructive --force teardown runs much later, once
+         # nothing is left that could still refuse the replacement.
+         base_dir = Path(ARCHI_DIR) / f"archi-{name}"
++        # Compose would run this deployment in another directory's project (#887).
++        refuse_project_collision(Path(ARCHI_DIR), name)
+         handle_existing_deployment(base_dir, name, force)
+ 
+         # Initialize managers
+@@ -516,6 +519,11 @@ def delete(
+ 
+         # No strip here: the --name callback refuses a name with surrounding
+         # whitespace, so this name is the one that `archi create` used (#880).
++        archi_dir = os.environ.get(
++            "ARCHI_DIR", os.path.join(os.path.expanduser("~"), ".archi")
++        )
++        # compose down would also remove another directory's containers (#887).
++        refuse_project_collision(Path(archi_dir), name)
+ 
+         # Confirm deletion if removing volumes
+         if rmv:
+@@ -529,9 +537,6 @@ def delete(
+         # confirmation, just before compose down, so that a file that changes
+         # while the prompt waits is masked too. The directory is the one that
+         # delete_deployment stops and removes.
+-        archi_dir = os.environ.get(
+-            "ARCHI_DIR", os.path.join(os.path.expanduser("~"), ".archi")
+-        )
+         secret_values = deployment_secret_values(Path(archi_dir) / f"archi-{name}")
+         deployment_manager = DeploymentManager(
+             use_podman=podman, secret_values=secret_values
+@@ -619,6 +624,8 @@ def restart(
+         )
+ 
+     deployment_dir = Path(ARCHI_DIR) / f"archi-{name}"
++    # compose up would recreate another directory's container (#887).
++    refuse_project_collision(Path(ARCHI_DIR), name)
+     compose_file = deployment_dir / "compose.yaml"
+     if not compose_file.exists():
+         raise click.ClickException(
+@@ -943,6 +950,8 @@ def evaluate(
+     secret_values = ()
+     try:
+         base_dir = Path(ARCHI_DIR) / f"archi-{name}"
++        # Compose would run this deployment in another directory's project (#887).
++        refuse_project_collision(Path(ARCHI_DIR), name)
+ 
+         # Load configs (no side effects) and fail fast on a bad question bank
+         # BEFORE handle_existing_deployment — which under --force deletes the
+diff --git a/src/cli/utils/deployment_name.py b/src/cli/utils/deployment_name.py
+index a1be08e7..63aa5180 100644
+--- a/src/cli/utils/deployment_name.py
++++ b/src/cli/utils/deployment_name.py
+@@ -54,12 +54,17 @@ def validate_deployment_name(
+     """Click callback of a ``--name`` option: refuse a name that breaks the rule.
+ 
+     ``None`` (the option was not given) passes through, so that an optional
+-    ``--name`` keeps its own message for a missing name. A valid name is
++    ``--name`` keeps its own message for a missing name. A name that holds
++    ``/`` or a NUL is refused with ``PATH_RULE`` (#887). A valid name is
+     returned unchanged; it is never stripped.
+     """
+-    if value is None or is_valid_deployment_name(value):
++    if value is None:
+         return value
+-    raise click.BadParameter(f"{NAME_RULE} (got {value!r}).", ctx=ctx, param=param)
++    if not is_valid_deployment_name(value):
++        raise click.BadParameter(f"{NAME_RULE} (got {value!r}).", ctx=ctx, param=param)
++    if any(character in value for character in _PATH_CHARACTERS):
++        raise click.BadParameter(f"{PATH_RULE} (got {value!r}).", ctx=ctx, param=param)
++    return value
+ 
+ 
+ def display_deployment_name(name: str) -> str:

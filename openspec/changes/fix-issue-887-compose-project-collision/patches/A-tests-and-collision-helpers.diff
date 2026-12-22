@@ -1,0 +1,457 @@
+diff --git a/src/cli/utils/deployment_name.py b/src/cli/utils/deployment_name.py
+index 1bc29d0c..a1be08e7 100644
+--- a/src/cli/utils/deployment_name.py
++++ b/src/cli/utils/deployment_name.py
+@@ -9,9 +9,23 @@ stripped the name and the other commands did not. So ``archi create --name
+ Each ``--name`` option of the CLI now refuses a name that is empty or that
+ starts or ends with whitespace, before the command does any work. Such a name
+ can then never be created, and never select another deployment.
++
++Compose names a project after the directory of its compose file (issue #887):
++it lowercases the directory name and removes each character outside
++``[-_a-z0-9]``; Docker Compose also removes a leading ``-`` or ``_``. archi
++sets no project name, so ``archi-Alpha``, ``archi-alpha.`` and ``archi-alpha``
++are one project, and a compose command for ``Alpha`` acts on the containers of
++``alpha``. ``archi create``, ``delete``, ``restart`` and ``evaluate`` call
++``refuse_project_collision``, which refuses a name when another directory
++under ``ARCHI_DIR`` gives the same project name. Each ``--name`` option also
++refuses ``/`` and NUL, so that a name can not be a path alias of another
++directory: pathlib removes a trailing ``/.``, so ``alpha``, a no-break space
++and ``/.`` is the directory ``archi-alpha`` with the no-break space.
+ """
+ 
+-from typing import Optional
++import re
++from pathlib import Path
++from typing import List, Optional
+ 
+ import click
+ 
+@@ -19,6 +33,13 @@ NAME_RULE = (
+     "a deployment name must not be empty and must not start or end with whitespace"
+ )
+ 
++PATH_RULE = "a deployment name must not hold '/' or a NUL character"
++
++_PATH_CHARACTERS = ("/", "\x00")
++
++# Each character that compose removes from a project name, after the lowercase.
++_NOT_PROJECT_CHARACTER = re.compile(r"[^-_a-z0-9]")
++
+ 
+ def is_valid_deployment_name(name: str) -> bool:
+     """Return True when ``name`` is not empty and equals ``name.strip()``."""
+@@ -49,3 +70,63 @@ def display_deployment_name(name: str) -> str:
+     whitespace is visible. Any other name is shown as it is.
+     """
+     return name if is_valid_deployment_name(name) else repr(name)
++
++
++def normalize_project_name(directory_name: str) -> str:
++    """Return the compose project name of a compose file in ``directory_name``.
++
++    The rule of Docker Compose 5.6.1: lowercase, remove each character outside
++    ``[-_a-z0-9]``, then remove the leading ``-`` and ``_``. podman-compose
++    1.4.0 does not remove the leading characters, which never occur in
++    ``archi-<name>``.
++    """
++    return _NOT_PROJECT_CHARACTER.sub("", directory_name.lower()).lstrip("-_")
++
++
++def compose_project_name(name: str) -> str:
++    """Return the compose project name of the deployment ``name``.
++
++    The deployment directory is ``archi-<name>``, so ``Alpha``, ``alpha.`` and
++    ``alpha`` all give ``archi-alpha``.
++    """
++    return normalize_project_name(f"archi-{name}")
++
++
++def colliding_deployment_dirs(archi_dir: Path, name: str) -> List[Path]:
++    """Return the other directories under ``archi_dir`` with the project of ``name``.
++
++    The directory ``archi-<name>`` itself is not in the list. Each other
++    directory whose compose project name is ``compose_project_name(name)`` is,
++    sorted. A missing ``archi_dir`` gives an empty list.
++    """
++    if not archi_dir.is_dir():
++        return []
++    project = compose_project_name(name)
++    own = f"archi-{name}"
++    return sorted(
++        entry
++        for entry in archi_dir.iterdir()
++        if entry.name != own
++        and entry.is_dir()
++        and normalize_project_name(entry.name) == project
++    )
++
++
++def refuse_project_collision(archi_dir: Path, name: str) -> None:
++    """Refuse ``name`` when another directory gives its compose project name.
++
++    Raises ``click.ClickException`` that names the directory of ``name`` and
++    each other directory, with ``repr()`` so that whitespace is visible. With
++    no other directory, it returns ``None``.
++    """
++    others = colliding_deployment_dirs(archi_dir, name)
++    if not others:
++        return
++    own = str(archi_dir / f"archi-{name}")
++    listed = ", ".join(repr(str(other)) for other in others)
++    raise click.ClickException(
++        f"the deployment {name!r} ({own!r}) has the compose project name "
++        f"{compose_project_name(name)!r}, and so does {listed}. A compose command "
++        f"for {name!r} would act on the containers of that directory too. See "
++        '"Deployment names" in the archi CLI reference.'
++    )
+diff --git a/tests/unit/test_cli_compose_project_collision.py b/tests/unit/test_cli_compose_project_collision.py
+new file mode 100644
+index 00000000..cb18d63e
+--- /dev/null
++++ b/tests/unit/test_cli_compose_project_collision.py
+@@ -0,0 +1,320 @@
++"""archi refuses a name whose compose project is another directory's (#887).
++
++Compose names a project after the directory of its compose file: it lowercases
++the name and removes each character outside `[-_a-z0-9]` (Docker Compose 5.6.1
++and podman-compose 1.4.0, measured 2026-12-21 and 2026-12-22; Docker also
++removes a leading `-` or `_`). archi sets no project name, so `archi-Alpha`,
++`archi-alpha.` and `archi-alpha` are one project, and `archi delete --name
++Alpha` ran `compose down` on the containers of `alpha`. Now `create`,
++`delete`, `restart` and `evaluate` refuse a name when another directory under
++`ARCHI_DIR` gives the same project name, and each `--name` option refuses `/`
++and NUL.
++
++`setup_cli_logging` calls `logging.basicConfig(force=True)`, so `caplog` gets
++no records. These tests read `result.output`.
++"""
++
++import click
++import pytest
++from click.testing import CliRunner
++
++from src.cli import cli_main
++from src.cli.managers.deployment_manager import DeploymentManager
++from src.cli.utils.deployment_name import (
++    PATH_RULE,
++    colliding_deployment_dirs,
++    compose_project_name,
++    normalize_project_name,
++    refuse_project_collision,
++    validate_deployment_name,
++)
++from tests.unit.test_cli_create_dev_smoke import archi_home
++
++NBSP = "\u00a0"
++
++
++class _BodyRan(RuntimeError):
++    """Raised by a spy at the call that comes after the collision check."""
++
++
++def _add_deployments(home, names, services="{}"):
++    """Make one `archi-<name>` directory, with a `compose.yaml`, for each name."""
++    for name in names:
++        deployment_dir = home / f"archi-{name}"
++        deployment_dir.mkdir(parents=True)
++        (deployment_dir / "compose.yaml").write_text(f"services: {services}\n")
++
++
++@pytest.fixture
++def recorders(monkeypatch):
++    """Record each call of `delete_deployment`, `restart_service` and compose."""
++    calls = {"delete": [], "restart": [], "compose": []}
++
++    def _delete(self, deployment_name, **kwargs):
++        calls["delete"].append(deployment_name)
++
++    def _restart(self, deployment_dir, service_name, **kwargs):
++        calls["restart"].append((deployment_dir.name, service_name))
++
++    def _compose(self, command, cwd, **kwargs):
++        calls["compose"].append(command)
++        return "", "", 0
++
++    monkeypatch.setattr(DeploymentManager, "delete_deployment", _delete)
++    monkeypatch.setattr(DeploymentManager, "restart_service", _restart)
++    monkeypatch.setattr(DeploymentManager, "_run_streaming", _compose)
++    return calls
++
++
++def _spy(monkeypatch, target):
++    """Replace `cli_main.<target>` with a spy that records its call and raises."""
++    calls = []
++
++    def _record(*args, **kwargs):
++        calls.append(args)
++        raise _BodyRan(target)
++
++    monkeypatch.setattr(cli_main, target, _record)
++    return calls
++
++
++def _refusal_names(result, home, name, others):
++    """Assert that the output refuses `name` and names each directory."""
++    assert "has the compose project name 'archi-alpha'" in result.output, result.output
++    assert repr(str(home / f"archi-{name}")) in result.output, result.output
++    for other in others:
++        assert repr(str(home / f"archi-{other}")) in result.output, result.output
++
++
++@pytest.mark.parametrize(
++    ("name", "project"),
++    [
++        ("alpha", "archi-alpha"),
++        ("Alpha", "archi-alpha"),
++        ("ALPHA", "archi-alpha"),
++        ("alpha.", "archi-alpha"),
++        (f"alpha{NBSP}", "archi-alpha"),
++        ("alpha ", "archi-alpha"),
++        ("a b", "archi-ab"),
++        ("ALPHA_1-x", "archi-alpha_1-x"),
++        ("archi-dev", "archi-archi-dev"),
++    ],
++)
++def test_compose_project_name(name, project):
++    assert compose_project_name(name) == project
++
++
++@pytest.mark.parametrize(
++    ("directory_name", "project"),
++    [
++        ("archi-Alpha", "archi-alpha"),
++        ("ARCHI-alpha", "archi-alpha"),
++        ("-archi-alpha", "archi-alpha"),
++        ("_archi-alpha", "archi-alpha"),
++        ("bench-205", "bench-205"),
++    ],
++)
++def test_normalize_project_name_obeys_docker_compose(directory_name, project):
++    assert normalize_project_name(directory_name) == project
++
++
++def test_colliding_deployment_dirs_lists_only_the_other_directories(archi_home):
++    _add_deployments(archi_home, ["alpha", "Alpha", "alpha.", "beta"])
++    (archi_home / "_archi-alpha").mkdir()
++    (archi_home / "archi-ALPHA").write_text("a file, not a directory\n")
++
++    assert colliding_deployment_dirs(archi_home, "Alpha") == [
++        archi_home / "_archi-alpha",
++        archi_home / "archi-alpha",
++        archi_home / "archi-alpha.",
++    ]
++    assert colliding_deployment_dirs(archi_home, "beta") == []
++
++
++def test_colliding_deployment_dirs_without_the_archi_dir(archi_home):
++    assert not archi_home.exists()
++    assert colliding_deployment_dirs(archi_home, "alpha") == []
++
++
++def test_refuse_project_collision_names_both_directories(archi_home):
++    _add_deployments(archi_home, ["alpha", "Alpha"])
++
++    with pytest.raises(click.ClickException) as raised:
++        refuse_project_collision(archi_home, "Alpha")
++
++    message = raised.value.message
++    assert message.startswith(
++        f"the deployment 'Alpha' ({str(archi_home / 'archi-Alpha')!r}) has the "
++        "compose project name 'archi-alpha', and so does "
++        f"{str(archi_home / 'archi-alpha')!r}."
++    ), message
++    assert '"Deployment names"' in message, message
++
++
++def test_refuse_project_collision_returns_without_a_collision(archi_home):
++    _add_deployments(archi_home, ["alpha", "beta"])
++
++    assert refuse_project_collision(archi_home, "alpha") is None
++
++
++@pytest.mark.parametrize(
++    "value", ["a/b", "/alpha", "alpha/", f"alpha{NBSP}/.", "alpha/..", "a\x00b"]
++)
++def test_validate_refuses_a_path_character(value):
++    with pytest.raises(click.BadParameter) as raised:
++        validate_deployment_name(None, None, value)
++
++    assert str(raised.value) == f"{PATH_RULE} (got {value!r})."
++
++
++@pytest.mark.parametrize("value", ["Alpha", "alpha.", "a.b", "a\\b"])
++def test_validate_passes_a_name_without_a_path_character(value):
++    # A name such as `Alpha` is valid: only a collision refuses it.
++    assert validate_deployment_name(None, None, value) is value
++
++
++def test_delete_refuses_a_path_alias_of_another_deployment(archi_home, recorders):
++    _add_deployments(archi_home, ["alpha", f"alpha{NBSP}"])
++
++    result = CliRunner().invoke(cli_main.delete, ["--name", f"alpha{NBSP}/."])
++
++    assert result.exit_code == 2, result.output
++    assert PATH_RULE in result.output, result.output
++    assert f"(got {f'alpha{NBSP}/.'!r})" in result.output, result.output
++    assert recorders["delete"] == [], recorders
++    assert recorders["compose"] == [], recorders
++
++
++def test_delete_refuses_a_name_whose_project_is_another_deployments(
++    archi_home, recorders
++):
++    _add_deployments(archi_home, ["alpha", "Alpha"])
++
++    result = CliRunner().invoke(cli_main.delete, ["--name", "Alpha"])
++
++    assert result.exit_code == 1, result.output
++    _refusal_names(result, archi_home, "Alpha", ["alpha"])
++    assert recorders["delete"] == [], recorders
++    assert recorders["compose"] == [], recorders
++    assert (archi_home / "archi-alpha").is_dir()
++    assert (archi_home / "archi-Alpha").is_dir()
++
++
++def test_delete_refuses_a_valid_name_while_a_legacy_directory_shares_its_project(
++    archi_home, recorders
++):
++    # An older `archi create` made `archi-alpha ` (#880). Its project is
++    # `archi-alpha`, so `compose down` for `alpha` removes its containers too.
++    _add_deployments(archi_home, ["alpha", "alpha "])
++
++    result = CliRunner().invoke(cli_main.delete, ["--name", "alpha"])
++
++    assert result.exit_code == 1, result.output
++    _refusal_names(result, archi_home, "alpha", ["alpha "])
++    assert recorders["delete"] == [], recorders
++
++
++def test_delete_still_deletes_a_deployment_with_no_collision(archi_home, recorders):
++    # The control: `archi-beta` gives another project, so it does not refuse.
++    _add_deployments(archi_home, ["alpha", "beta"])
++
++    result = CliRunner().invoke(cli_main.delete, ["--name", "alpha"])
++
++    assert result.exit_code == 0, result.output
++    assert "compose project name" not in result.output, result.output
++    assert recorders["delete"] == ["alpha"], recorders
++
++
++@pytest.mark.parametrize("extra", [["--dry"], ["--force", "--podman"]])
++def test_create_refuses_a_name_whose_project_is_another_deployments(
++    archi_home, monkeypatch, recorders, extra
++):
++    _add_deployments(archi_home, ["alpha"])
++    calls = _spy(monkeypatch, "ConfigurationManager")
++
++    result = CliRunner().invoke(
++        cli_main.create,
++        ["--name", "Alpha", "-c", "x.yaml", "--services", "chatbot", *extra],
++    )
++
++    assert result.exit_code == 1, result.output
++    _refusal_names(result, archi_home, "Alpha", ["alpha"])
++    assert calls == [], calls
++    assert recorders["compose"] == [], recorders
++    assert not (archi_home / "archi-Alpha").exists()
++
++
++def test_create_runs_past_the_check_with_no_collision(
++    archi_home, monkeypatch, recorders
++):
++    # The control: the spy is on the path of `create`.
++    _add_deployments(archi_home, ["beta"])
++    calls = _spy(monkeypatch, "ConfigurationManager")
++
++    result = CliRunner().invoke(
++        cli_main.create,
++        ["--name", "alpha", "-c", "x.yaml", "--services", "chatbot", "--dry"],
++    )
++
++    assert result.exit_code == 1, result.output
++    assert len(calls) == 1, calls
++    assert "compose project name" not in result.output, result.output
++
++
++def test_restart_refuses_a_name_whose_project_is_another_deployments(
++    archi_home, recorders
++):
++    _add_deployments(archi_home, ["alpha", "Alpha"], services="{chatbot: {}}")
++
++    result = CliRunner().invoke(
++        cli_main.restart, ["--name", "Alpha", "--no-build", "--podman"]
++    )
++
++    assert result.exit_code == 1, result.output
++    _refusal_names(result, archi_home, "Alpha", ["alpha"])
++    assert recorders["restart"] == [], recorders
++    assert recorders["compose"] == [], recorders
++
++
++def test_restart_still_restarts_a_deployment_with_no_collision(archi_home, recorders):
++    # The control: `restart_service` is on the path of `restart`.
++    _add_deployments(archi_home, ["Alpha", "beta"], services="{chatbot: {}}")
++
++    result = CliRunner().invoke(
++        cli_main.restart, ["--name", "Alpha", "--no-build", "--podman"]
++    )
++
++    assert result.exit_code == 0, result.output
++    assert recorders["restart"] == [("archi-Alpha", "chatbot")], recorders
++
++
++def test_evaluate_refuses_a_name_whose_project_is_another_deployments(
++    archi_home, monkeypatch, recorders
++):
++    _add_deployments(archi_home, ["alpha"])
++    calls = _spy(monkeypatch, "arm_divergence_refusal")
++
++    result = CliRunner().invoke(
++        cli_main.evaluate, ["--name", "Alpha", "-c", "x.yaml", "--podman"]
++    )
++
++    assert result.exit_code == 1, result.output
++    _refusal_names(result, archi_home, "Alpha", ["alpha"])
++    assert calls == [], calls
++    assert recorders["compose"] == [], recorders
++
++
++def test_evaluate_runs_past_the_check_with_no_collision(
++    archi_home, monkeypatch, recorders
++):
++    # The control: the spy is on the path of `evaluate`.
++    _add_deployments(archi_home, ["beta"])
++    calls = _spy(monkeypatch, "arm_divergence_refusal")
++
++    result = CliRunner().invoke(
++        cli_main.evaluate, ["--name", "alpha", "-c", "x.yaml", "--podman"]
++    )
++
++    assert result.exit_code == 1, result.output
++    assert len(calls) == 1, calls
++    assert "compose project name" not in result.output, result.output
+diff --git a/tests/unit/test_cli_deployment_name_whitespace.py b/tests/unit/test_cli_deployment_name_whitespace.py
+index d92d7d73..83be2ab4 100644
+--- a/tests/unit/test_cli_deployment_name_whitespace.py
++++ b/tests/unit/test_cli_deployment_name_whitespace.py
+@@ -12,6 +12,7 @@ with `repr()`, so that its whitespace is visible.
+ no records. These tests read `result.output`.
+ """
+ 
++import shutil
+ from pathlib import Path
+ 
+ import click
+@@ -125,7 +126,10 @@ def test_delete_with_a_whitespace_name_never_deletes_the_stripped_deployment(
+     assert (archi_home / "archi-alpha").is_dir()
+     assert (archi_home / "archi-alpha ").is_dir()
+ 
+-    # The control: the same setup deletes `alpha` for the valid name.
++    # The control: without the legacy directory, the valid name deletes
++    # `alpha`. While `archi-alpha ` exists, `delete --name alpha` refuses: the
++    # two directories are one compose project (#887).
++    shutil.rmtree(archi_home / "archi-alpha ")
+     accepted = CliRunner().invoke(cli_main.delete, ["--name", "alpha"])
+ 
+     assert accepted.exit_code == 0, accepted.output
