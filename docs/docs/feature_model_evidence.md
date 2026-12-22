@@ -55,6 +55,7 @@ What a model does after archi's forced first search decides which features can h
 |---|---|---|---|
 | **Follows up** | Qwen 3.6 (local, 4-bit) | 32,768 tokens | Searches again or opens a page when the result is thin: about 3 tool calls on hard questions. |
 | **Follows up** | Amazon Ergo 1.0 (hosted, Bedrock) | 1,000,000 tokens | Searches again on its own: 2.5 searches per question unchanged, 0.6 when shown whole parent blocks. |
+| **Follows up** | DeepSeek V4.1 Flash 1214 (hosted, OpenRouter, DeepInfra fp8; Chinese-developed, run by exception to the no-Chinese-models rule) | 1,048,576 tokens | Searches again and opens pages on its own: 4.7 tool calls per question unchanged (7 of 35 questions reached the cap of 10), 2.6 when shown whole parent blocks. |
 | **One search** | Gemma 4 26B, Gemma 4 31B, Mistral Large 3, Llama 4 Scout | 256,000 to 1,300,000 tokens | Answers from the first result. 0 calls to the page-opening tool in 140 unchanged answers. |
 
 Claude Haiku 5.5, Claude Sonnet 5.5, GPT-5-mini, GPT-5.6 Luna, Nemotron 3 Super and Nova 2 Lite
@@ -102,6 +103,8 @@ answer correctness unchanged. It makes fewer searches of its own (2.5 → 0.6 pe
 answers faster (22 s → 16 s), so it already fetches the extra text itself. No other feature on this
 page has been tested with it. Raw data: `pilot/logs/ergo_live_a.json` and
 `judge-trial/scores-ergo*` in the 2026-12 hosted-model screen.
+
+**DeepSeek V4.1 Flash 1214** (a model that follows up; one 35-question run per arm, 2026-12-22): the whole parent block has **no effect** on coverage. 0.797 unchanged, +0.042 ± 0.028 with whole blocks (0.839); faithfulness (0.772 → 0.745) and answer correctness within noise. Like Ergo, it makes fewer searches of its own (4.7 → 2.6 per question) and answers faster (39 s → 30 s). No other feature on this page has been tested with it. Raw data: `pilot/compare_deepseek.py` and `judge-trial/scores-dsflash*` in the 2026-12 hosted-model screen.
 
 ## Features that make the model search again
 
