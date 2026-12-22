@@ -85,7 +85,7 @@ The note under `archi create` in `docs/docs/cli_reference.md:83` gets one new se
 
 ## Observations (out of scope; a candidate follow-up issue for a human)
 
-- **O1. A closed quote with more text after it (older than this change).** For `B="closed12345678" trailing` and `B="closed12345678"trailing`, Docker Compose 5.6.1 reads `B` as `closed12345678` with no error (probe row 18). python-dotenv makes the statement an error and gives no value, so on `origin/dev` the mask has nothing for it. With this change the helper collects `closed12345678" trailing`, which masks the raw line but not `closed12345678` alone. Compose prints that value in `docker compose config`, which the docs already tell the reader to treat as secret, and a `$` name in it is masked (row 19). The issue's plan does not cover this form, so this change does not add a rule for it.
+- **O1. A closed quote with more text after it (older than this change).** For `B="closed12345678" trailing` and `B="closed12345678"trailing`, Docker Compose 5.6.1 reads `B` as `closed12345678` with no error (probe row 18). python-dotenv makes the statement an error and gives no value, so on `origin/dev` the mask has nothing for it. With this change the helper collects `closed12345678" trailing`, which masks the raw line but not `closed12345678` alone. Compose prints that value in `docker compose config`, which the docs already tell the reader to treat as secret, and a `$` name in it is masked (row 19). The issue's plan does not cover this form, so this change does not add a rule for it. Issue #896 tracks it, with the other forms that compose reads in another way than python-dotenv.
 
 ## Test oracle (measured on detached worktrees of `origin/dev` `802ca38d`)
 
