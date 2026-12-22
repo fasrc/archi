@@ -19,11 +19,11 @@
     "sources": [
       "https://docs.rc.fas.harvard.edu/kb/cluster-storage"
     ],
-    "reference": "Use /n/holyscratch01/<lab>/ for fast scratch storage. It is not backed up and is periodically purged of older files.",
+    "reference": "Use /n/netscratch/<lab>/ for fast scratch storage. It is not backed up and is periodically purged of older files.",
     "source_match_field": [
       "url"
     ],
-    "notes": "ANCHOR: easy-retrieve. Tests recall of a specific FASRC path + its retention policy. ANSWER AUTHORING: confirm with operator before locking."
+    "notes": "ANCHOR: easy-retrieve. Tests recall of a specific FASRC path + its retention policy. ANSWER AUTHORING: confirm with operator before locking. Reference corrected 2026-12-22 (operator decision): /n/holyscratch01 is retired and the current docs (kb/policy-scratch) use /n/netscratch; only the path changed."
   },
   {
     "anchor_type": "reasoning",
