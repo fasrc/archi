@@ -12,6 +12,7 @@ with `repr()`, so that its whitespace is visible.
 no records. These tests read `result.output`.
 """
 
+import shutil
 from pathlib import Path
 
 import click
@@ -125,7 +126,10 @@ def test_delete_with_a_whitespace_name_never_deletes_the_stripped_deployment(
     assert (archi_home / "archi-alpha").is_dir()
     assert (archi_home / "archi-alpha ").is_dir()
 
-    # The control: the same setup deletes `alpha` for the valid name.
+    # The control: without the legacy directory, the valid name deletes
+    # `alpha`. While `archi-alpha ` exists, `delete --name alpha` refuses: the
+    # two directories are one compose project (#887).
+    shutil.rmtree(archi_home / "archi-alpha ")
     accepted = CliRunner().invoke(cli_main.delete, ["--name", "alpha"])
 
     assert accepted.exit_code == 0, accepted.output

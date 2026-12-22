@@ -7,7 +7,7 @@ The `--name` option of `archi create`, `archi delete`, `archi restart`, `archi e
 - **WHEN** `ARCHI_DIR` holds `archi-alpha` and `archi-alpha `, and `archi delete --name "alpha "` runs
 - **THEN** the command exits 2 and its output holds the rule
 - **AND** `DeploymentManager.delete_deployment` is not called, and both directories still exist
-- **AND** `archi delete --name alpha` with the same setup calls `delete_deployment` with `alpha`
+- **AND** after `archi-alpha ` is removed, `archi delete --name alpha` calls `delete_deployment` with `alpha` (while `archi-alpha ` exists, the compose project rule of #887 refuses it)
 
 #### Scenario: create refuses before any work
 - **WHEN** `archi create --name "alpha " -c x.yaml --dry` runs
