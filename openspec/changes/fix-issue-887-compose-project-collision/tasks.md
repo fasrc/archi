@@ -48,7 +48,7 @@
 
 ## 1. Refuse a name whose compose project is another directory's
 
-- [ ] 1.1 Red then green for the compose project rule, in ONE commit (design D1-D5). Check the
+- [x] 1.1 Red then green for the compose project rule, in ONE commit (design D1-D5). Check the
       SHA-256 sums of both patches against "Measured". Call them `<A>` =
       `openspec/changes/fix-issue-887-compose-project-collision/patches/A-tests-and-collision-helpers.diff`
       and `<B>` =

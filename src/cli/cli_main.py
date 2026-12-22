@@ -32,6 +32,7 @@ from src.cli.tools import sources_builder
 from src.cli.tools.config_seed import arm_divergence_refusal, seed_entry
 from src.cli.utils.deployment_name import (
     display_deployment_name,
+    refuse_project_collision,
     validate_deployment_name,
 )
 from src.cli.utils.helpers import *
@@ -202,6 +203,8 @@ def create(
         # anything. The destructive --force teardown runs much later, once
         # nothing is left that could still refuse the replacement.
         base_dir = Path(ARCHI_DIR) / f"archi-{name}"
+        # Compose would run this deployment in another directory's project (#887).
+        refuse_project_collision(Path(ARCHI_DIR), name)
         handle_existing_deployment(base_dir, name, force)
 
         # Initialize managers
@@ -516,6 +519,11 @@ def delete(
 
         # No strip here: the --name callback refuses a name with surrounding
         # whitespace, so this name is the one that `archi create` used (#880).
+        archi_dir = os.environ.get(
+            "ARCHI_DIR", os.path.join(os.path.expanduser("~"), ".archi")
+        )
+        # compose down would also remove another directory's containers (#887).
+        refuse_project_collision(Path(archi_dir), name)
 
         # Confirm deletion if removing volumes
         if rmv:
@@ -529,9 +537,6 @@ def delete(
         # confirmation, just before compose down, so that a file that changes
         # while the prompt waits is masked too. The directory is the one that
         # delete_deployment stops and removes.
-        archi_dir = os.environ.get(
-            "ARCHI_DIR", os.path.join(os.path.expanduser("~"), ".archi")
-        )
         secret_values = deployment_secret_values(Path(archi_dir) / f"archi-{name}")
         deployment_manager = DeploymentManager(
             use_podman=podman, secret_values=secret_values
@@ -619,6 +624,8 @@ def restart(
         )
 
     deployment_dir = Path(ARCHI_DIR) / f"archi-{name}"
+    # compose up would recreate another directory's container (#887).
+    refuse_project_collision(Path(ARCHI_DIR), name)
     compose_file = deployment_dir / "compose.yaml"
     if not compose_file.exists():
         raise click.ClickException(
@@ -943,6 +950,8 @@ def evaluate(
     secret_values = ()
     try:
         base_dir = Path(ARCHI_DIR) / f"archi-{name}"
+        # Compose would run this deployment in another directory's project (#887).
+        refuse_project_collision(Path(ARCHI_DIR), name)
 
         # Load configs (no side effects) and fail fast on a bad question bank
         # BEFORE handle_existing_deployment — which under --force deletes the
