@@ -27,6 +27,11 @@ archi_deploy
 # default ~/.archi), so this targeted call finds the compose file archi_deploy
 # just rendered even when ARCHI_DIR points elsewhere.
 COMPOSE_FILE="${ARCHI_DIR:-$HOME/.archi}/archi-$DEPLOYMENT/compose.yaml"
+# Name the same compose project that archi passes with -p (issue #897), so that
+# COMPOSE_PROJECT_NAME (in the shell or in $ENV_FILE_ABS) cannot send this call
+# to another project. lib.sh allows only A-Z, a-z, 0-9, - and _ in DEPLOYMENT,
+# so the project name is the lowercase directory name.
+PROJECT="archi-$(printf '%s' "$DEPLOYMENT" | tr '[:upper:]' '[:lower:]')"
 log "Forcing re-seed + chat restart (config-seed, chatbot)…"
-docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE_ABS" \
+docker compose -f "$COMPOSE_FILE" -p "$PROJECT" --env-file "$ENV_FILE_ABS" \
   up -d --force-recreate config-seed chatbot
