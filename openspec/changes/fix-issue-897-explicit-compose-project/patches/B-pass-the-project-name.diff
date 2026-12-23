@@ -1,0 +1,102 @@
+diff --git i/docs/docs/cli_reference.md w/docs/docs/cli_reference.md
+index 631eee1b..1dbc31b0 100644
+--- i/docs/docs/cli_reference.md
++++ w/docs/docs/cli_reference.md
+@@ -116,7 +116,7 @@ archi delete -n my-archi --rmi
+ 
+ **Deployment names:** a `--name` value must not be empty and must not start or end with whitespace. `archi create`, `archi delete`, `archi restart`, `archi evaluate` and `archi sources build` refuse such a name before they do any work, so that `--name "alpha "` can never select the deployment `alpha`. An older `archi create` can have made a deployment directory with such a name. `archi delete --list` shows that name in quotes, for example `'alpha '`, and `archi delete --name` refuses it. Do not run `docker compose` or `podman compose` in that directory: compose removes the whitespace from the project name, so in the directory `archi-alpha ` it acts on the project `archi-alpha`, which is the deployment `alpha`. To remove the legacy deployment, list each container of that project with the directory that compose made it from: `docker ps -a --filter label=com.docker.compose.project=archi-alpha --format '{{.Names}} {{printf "%q" (.Label "com.docker.compose.project.working_dir")}}'` (`podman ps -a` takes the same options). A `docker ps` filter on the directory label does not find a directory whose name ends with whitespace. Remove with `docker rm -f` (or `podman rm -f`) only the containers whose quoted directory shows the whitespace, then delete the directory.
+ 
+-**Compose project names:** compose names a project after the directory of its compose file. It changes the name to lowercase and removes each character that is not `a-z`, `0-9`, `-` or `_`. So `archi-Alpha`, `archi-alpha.` and `archi-alpha` are all the project `archi-alpha`, and a compose command in one of these directories acts on the containers of the others. `archi create`, `archi delete`, `archi restart` and `archi evaluate` refuse a `--name` when another directory directly in `ARCHI_DIR` gives the same project name, and the message names each directory. A second name of the same directory, for example `archi-Alpha` for `archi-alpha` on a case-insensitive file system, is not another directory. This includes a legacy directory such as `archi-alpha `: while it exists, `archi delete --name alpha` refuses. A `--name` value must also not hold `/` or a NUL character, so that a name such as `alpha/.` can not select the directory of another name. Before you run the command again, decide which directory to keep. Remove the other directory and its containers with the steps above: list the containers of the project with their directory, and remove only the containers that show the directory that you remove.
++**Compose project names:** compose names a project after the directory of its compose file. It changes the name to lowercase and removes each character that is not `a-z`, `0-9`, `-` or `_`. So `archi-Alpha`, `archi-alpha.` and `archi-alpha` are all the project `archi-alpha`, and a compose command in one of these directories acts on the containers of the others. archi passes this project name to each compose command that it runs, with `-p`. So `COMPOSE_PROJECT_NAME` (in the shell or in the `.env` file of the deployment), a `name:` key in `compose.yaml` and a symlink in place of the deployment directory do not change the project of an archi command. `archi create`, `archi delete`, `archi restart` and `archi evaluate` refuse a `--name` when another directory directly in `ARCHI_DIR` gives the same project name, and the message names each directory. A second name of the same directory, for example `archi-Alpha` for `archi-alpha` on a case-insensitive file system, is not another directory. This includes a legacy directory such as `archi-alpha `: while it exists, `archi delete --name alpha` refuses. A `--name` value must also not hold `/` or a NUL character, so that a name such as `alpha/.` can not select the directory of another name. Before you run the command again, decide which directory to keep. Remove the other directory and its containers with the steps above: list the containers of the project with their directory, and remove only the containers that show the directory that you remove.
+ 
+ ---
+ 
+diff --git i/src/cli/managers/deployment_manager.py w/src/cli/managers/deployment_manager.py
+index 3e30b820..37abb732 100644
+--- i/src/cli/managers/deployment_manager.py
++++ w/src/cli/managers/deployment_manager.py
+@@ -7,6 +7,7 @@ from pathlib import Path
+ from typing import Iterable, Tuple
+ 
+ from src.cli.utils.command_runner import CommandRunner
++from src.cli.utils.deployment_name import normalize_project_name
+ from src.cli.utils.redaction import mask_secret_values, secret_values_to_mask
+ from src.utils.logging import get_logger
+ 
+@@ -51,6 +52,21 @@ class DeploymentManager:
+             exit_code,
+         )
+ 
++    def _compose(self, deployment_dir: Path) -> str:
++        """Return the compose command up to the subcommand, with ``-f`` and ``-p``.
++
++        The project is ``normalize_project_name(deployment_dir.name)``: for the
++        directory ``archi-<name>`` that is ``compose_project_name(name)``, the
++        name that compose derives from the directory (issue #897). With
++        ``-p``, ``COMPOSE_PROJECT_NAME`` (also from the deployment's ``.env``),
++        a ``name:`` key and a symlinked directory (podman-compose reads the
++        real path) cannot select another deployment's project. ``-p`` must
++        come before the subcommand; both tools refuse it after.
++        """
++        compose_file = deployment_dir / "compose.yaml"
++        project = normalize_project_name(deployment_dir.name)
++        return f"{self.compose_tool} -f {compose_file} -p {project}"
++
+     def _mask(self, text: str) -> str:
+         return mask_secret_values(text, self.secret_values)
+ 
+@@ -85,7 +101,7 @@ class DeploymentManager:
+         flags = os.environ.get(
+             "ARCHI_COMPOSE_UP_FLAGS", "--build --force-recreate --always-recreate-deps"
+         )
+-        compose_cmd = f"{self.compose_tool} -f {compose_file} up -d {flags}"
++        compose_cmd = f"{self._compose(deployment_dir)} up -d {flags}"
+ 
+         try:
+             stdout, stderr, exit_code = self._run_streaming(
+@@ -117,7 +133,7 @@ class DeploymentManager:
+ 
+         logger.info("Stopping deployment")
+ 
+-        compose_cmd = f"{self.compose_tool} -f {compose_file} down"
++        compose_cmd = f"{self._compose(deployment_dir)} down"
+ 
+         try:
+             stdout, stderr, exit_code = self._run_streaming(
+@@ -166,7 +182,9 @@ class DeploymentManager:
+             flags.append("--force-recreate")
+ 
+         flags_str = " ".join(flags)
+-        compose_cmd = f"{self.compose_tool} -f {compose_file} up -d {flags_str} {service_name}".strip()
++        compose_cmd = (
++            f"{self._compose(deployment_dir)} up -d {flags_str} {service_name}".strip()
++        )
+ 
+         try:
+             stdout, stderr, exit_code = self._run_streaming(
+@@ -271,7 +289,7 @@ class DeploymentManager:
+         compose_file = deployment_dir / "compose.yaml"
+         if not compose_file.exists():
+             return []
+-        images_cmd = f"{self.compose_tool} -f {compose_file} images -q"
++        images_cmd = f"{self._compose(deployment_dir)} images -q"
+         try:
+             stdout, stderr, exit_code = self._run_streaming(
+                 images_cmd, cwd=deployment_dir, raw_stdout=True
+diff --git i/src/cli/utils/deployment_name.py w/src/cli/utils/deployment_name.py
+index 512ae7d0..b63d0655 100644
+--- i/src/cli/utils/deployment_name.py
++++ w/src/cli/utils/deployment_name.py
+@@ -13,9 +13,9 @@ can then never be created, and never select another deployment.
+ Compose names a project after the directory of its compose file (issue #887):
+ it lowercases the directory name and removes each character outside
+ ``[-_a-z0-9]``; Docker Compose also removes a leading ``-`` or ``_``. archi
+-sets no project name, so ``archi-Alpha``, ``archi-alpha.`` and ``archi-alpha``
+-are one project, and a compose command for ``Alpha`` acts on the containers of
+-``alpha``. ``archi create``, ``delete``, ``restart`` and ``evaluate`` call
++passes that name with ``-p`` (issue #897), so ``archi-Alpha``, ``archi-alpha.``
++and ``archi-alpha`` are one project, and a compose command for ``Alpha`` acts on
++the containers of ``alpha``. ``archi create``, ``delete``, ``restart`` and ``evaluate`` call
+ ``refuse_project_collision``, which refuses a name when another directory
+ under ``ARCHI_DIR`` gives the same project name. Each ``--name`` option also
+ refuses ``/`` and NUL, so that a name can not be a path alias of another
