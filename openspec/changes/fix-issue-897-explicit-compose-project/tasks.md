@@ -47,7 +47,7 @@
 
 ## 1. Name the compose project in every DeploymentManager command
 
-- [ ] 1.1 Red then green for `-p`, in ONE commit (design D1-D5). Check the SHA-256 sums of
+- [x] 1.1 Red then green for `-p`, in ONE commit (design D1-D5). Check the SHA-256 sums of
       both patches against "Measured". Call them `<A>` =
       `openspec/changes/fix-issue-897-explicit-compose-project/patches/A-tests.diff` and
       `<B>` =

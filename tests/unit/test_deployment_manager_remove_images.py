@@ -202,7 +202,9 @@ def test_delete_reads_the_image_ids_before_compose_down(deployment_dir, monkeypa
     calls = _patch_compose(monkeypatch)
     monkeypatch.setenv("ARCHI_DIR", str(deployment_dir.parent))
     manager = DeploymentManager(secret_values=[SECRET])
-    compose = f"{manager.compose_tool} -f {deployment_dir / 'compose.yaml'}"
+    compose = (
+        f"{manager.compose_tool} -f {deployment_dir / 'compose.yaml'} -p archi-smoke"
+    )
 
     manager.delete_deployment("smoke", remove_images=True, remove_files=False)
 
@@ -241,7 +243,9 @@ def test_a_failed_image_lookup_still_stops_the_deployment(
     monkeypatch.setenv("ARCHI_DIR", str(deployment_dir.parent))
     caplog.set_level(logging.DEBUG, logger=dm_module.__name__)
     manager = DeploymentManager(secret_values=[SECRET])
-    compose = f"{manager.compose_tool} -f {deployment_dir / 'compose.yaml'}"
+    compose = (
+        f"{manager.compose_tool} -f {deployment_dir / 'compose.yaml'} -p archi-smoke"
+    )
 
     manager.delete_deployment("smoke", remove_images=True, remove_files=False)
 
