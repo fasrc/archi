@@ -13,9 +13,9 @@ can then never be created, and never select another deployment.
 Compose names a project after the directory of its compose file (issue #887):
 it lowercases the directory name and removes each character outside
 ``[-_a-z0-9]``; Docker Compose also removes a leading ``-`` or ``_``. archi
-sets no project name, so ``archi-Alpha``, ``archi-alpha.`` and ``archi-alpha``
-are one project, and a compose command for ``Alpha`` acts on the containers of
-``alpha``. ``archi create``, ``delete``, ``restart`` and ``evaluate`` call
+passes that name with ``-p`` (issue #897), so ``archi-Alpha``, ``archi-alpha.``
+and ``archi-alpha`` are one project, and a compose command for ``Alpha`` acts on
+the containers of ``alpha``. ``archi create``, ``delete``, ``restart`` and ``evaluate`` call
 ``refuse_project_collision``, which refuses a name when another directory
 under ``ARCHI_DIR`` gives the same project name. Each ``--name`` option also
 refuses ``/`` and NUL, so that a name can not be a path alias of another

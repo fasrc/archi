@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Iterable, Tuple
 
 from src.cli.utils.command_runner import CommandRunner
+from src.cli.utils.deployment_name import normalize_project_name
 from src.cli.utils.redaction import mask_secret_values, secret_values_to_mask
 from src.utils.logging import get_logger
 
@@ -51,6 +52,21 @@ class DeploymentManager:
             exit_code,
         )
 
+    def _compose(self, deployment_dir: Path) -> str:
+        """Return the compose command up to the subcommand, with ``-f`` and ``-p``.
+
+        The project is ``normalize_project_name(deployment_dir.name)``: for the
+        directory ``archi-<name>`` that is ``compose_project_name(name)``, the
+        name that compose derives from the directory (issue #897). With
+        ``-p``, ``COMPOSE_PROJECT_NAME`` (also from the deployment's ``.env``),
+        a ``name:`` key and a symlinked directory (podman-compose reads the
+        real path) cannot select another deployment's project. ``-p`` must
+        come before the subcommand; both tools refuse it after.
+        """
+        compose_file = deployment_dir / "compose.yaml"
+        project = normalize_project_name(deployment_dir.name)
+        return f"{self.compose_tool} -f {compose_file} -p {project}"
+
     def _mask(self, text: str) -> str:
         return mask_secret_values(text, self.secret_values)
 
@@ -85,7 +101,7 @@ class DeploymentManager:
         flags = os.environ.get(
             "ARCHI_COMPOSE_UP_FLAGS", "--build --force-recreate --always-recreate-deps"
         )
-        compose_cmd = f"{self.compose_tool} -f {compose_file} up -d {flags}"
+        compose_cmd = f"{self._compose(deployment_dir)} up -d {flags}"
 
         try:
             stdout, stderr, exit_code = self._run_streaming(
@@ -117,7 +133,7 @@ class DeploymentManager:
 
         logger.info("Stopping deployment")
 
-        compose_cmd = f"{self.compose_tool} -f {compose_file} down"
+        compose_cmd = f"{self._compose(deployment_dir)} down"
 
         try:
             stdout, stderr, exit_code = self._run_streaming(
@@ -166,7 +182,9 @@ class DeploymentManager:
             flags.append("--force-recreate")
 
         flags_str = " ".join(flags)
-        compose_cmd = f"{self.compose_tool} -f {compose_file} up -d {flags_str} {service_name}".strip()
+        compose_cmd = (
+            f"{self._compose(deployment_dir)} up -d {flags_str} {service_name}".strip()
+        )
 
         try:
             stdout, stderr, exit_code = self._run_streaming(
@@ -271,7 +289,7 @@ class DeploymentManager:
         compose_file = deployment_dir / "compose.yaml"
         if not compose_file.exists():
             return []
-        images_cmd = f"{self.compose_tool} -f {compose_file} images -q"
+        images_cmd = f"{self._compose(deployment_dir)} images -q"
         try:
             stdout, stderr, exit_code = self._run_streaming(
                 images_cmd, cwd=deployment_dir, raw_stdout=True
