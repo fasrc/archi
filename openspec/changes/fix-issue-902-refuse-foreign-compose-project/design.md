@@ -24,7 +24,7 @@ The plan had an ultracode review on 2026-12-24 (3 independent refuters, real Doc
 - A removal of the foreign containers by archi. The operator decides which containers belong to the deployment (docs).
 - A container that compose makes between the lookup and `down` (a concurrent command). `dev` has the same race for two concurrent commands (#897 design Non-Goals).
 - A change of `archi delete`'s error output. It prints the traceback, then `Error: <message>`, for every error (`cli_main.py:553-560`; `test_delete_masks_an_exception_text_and_its_traceback` asserts the traceback). The refusal follows that.
-- A change of `remove_existing_deployment`'s catch-all (`helpers.py:354-355`). See "Risks / Trade-offs".
+- A change of `remove_existing_deployment`'s catch-all for other teardown errors (`helpers.py`). It still logs them and goes on. Only the refusal goes through it (review fix of PR #904, see M1).
 
 ## Decisions
 
@@ -159,13 +159,13 @@ Three refuters (assumptions vs code, failure modes, missed cases) checked this p
 | F1 | A container made through another spelling of the directory (for example a symlinked `ARCHI_DIR` at create time, the real path now) is not found | Accepted gap (issue Plan step 1 prescribes the two-path lookup); see "Risks" |
 | F3 | `archi delete` prints the refusal after a traceback | Existing behavior for every `archi delete` error (Non-Goals) |
 | F4 | 41 existing tests run a real engine lookup with no timeout; a wedged daemon hangs the gate | Accepted; see "Risks" |
-| M1 | If the early check fails open and the teardown lookup then refuses, `remove_existing_deployment` swallows it and `create` writes over the old directory | Accepted; see "Risks" |
+| M1 | If the early check fails open and the teardown lookup then refuses, `remove_existing_deployment` swallows it and `create` writes over the old directory | Fixed in the PR #904 review: `delete_deployment` raises `ForeignProjectError` (a `DeploymentError`), and `remove_existing_deployment` lets it through; tests in `tests/unit/test_force_teardown_foreign_refusal.py` |
 
 ## Risks / Trade-offs
 
 - **Real engine lookups in existing tests (F4).** 41 existing tests (in `test_cli_create_dev_smoke.py`, `test_cli_input_list_inside_deployment.py`, `test_cli_missing_input_lists.py`, `test_render_preflight.py`, `test_render_preflight_review.py`) run `create --force` or `evaluate --force` on an existing directory with `delete_deployment` patched and `CommandRunner` not patched, so the check runs a real, read-only `docker ps` or `podman ps`. Measured on 2026-12-24: they pass with the engines on `PATH`, and with no `docker` and no `podman` on `PATH` (FileNotFoundError, WARNING). CI (`ci.yml`, `ubuntu-latest`) has Docker. The working directories are pytest temporary paths, so no real container matches. `CommandRunner.run_streaming` has no timeout, so a wedged daemon (not a slow one) would hang these tests; a slow engine adds 41 times its latency (measured: +123 s at 3 s per call).
 - **Fail-open.** With the engine down, the commands warn and continue as today; `compose down` then fails too and `delete` warns "Could not stop deployment" (the issue's recommended policy).
-- **A late refusal in the `--force` teardown (M1).** If the early lookup fails (a transient engine error) and the teardown's lookup then finds a foreign container, `delete_deployment` refuses inside `remove_existing_deployment`, which logs it at INFO and returns. `create` then writes its files over the old directory and runs `up -d`; `evaluate` refuses at `cli_main.py:1065` because the directory still exists. Before this change, any teardown failure had the same result. A non-dry `create` needs `check_docker_available`, so the window is narrow.
+- **A late refusal in the `--force` teardown (M1).** If the early lookup fails (a transient engine error) and the teardown's lookup then finds a foreign container, `delete_deployment` raises `ForeignProjectError` before it stops or removes anything. `remove_existing_deployment` lets that error through (it still logs each other teardown error and goes on), so `create` and `evaluate` exit with code 1 and print the refusal, and write no file. The first version of this change swallowed the refusal; the PR #904 review (Codex adversarial review, round 1) fixed it.
 - **Another spelling of the directory (F1).** Docker Compose writes the path as given, and both filters match exactly (a trailing `/` matches nothing). If an override was in effect at create time and the path was spelled through a symlink that the current path does not use (for example `ARCHI_DIR` through a symlink then, the real path now), the lookup finds nothing and `delete` behaves as before #902. A full fix lists every compose container and compares real paths; that changes the issue's prescribed lookup.
 - **A conservative refusal.** A container of another deployment that compose made from the same path (for example a symlink to another deployment's directory, whose real path matches) also causes a refusal. The message and the docs tell the operator to check each container.
 - **Masked names (A1).** In the `.env` override case the message shows `[REDACTED]` for the project and generated names. The listing command in the message shows them.
@@ -174,6 +174,5 @@ Three refuters (assumptions vs code, failure modes, missed cases) checked this p
 ## For a human to weigh
 
 - Masking (A1): keep the #864 masking in the refusal (this design) or print raw container names and projects in this one message.
-- The `--force` teardown's swallowed refusal (M1): narrow `remove_existing_deployment`'s catch-all for this refusal, or keep it.
 - The test hermeticity (F4): stub the lookup for the 41 tests (a fixture) or give the lookup a timeout.
 - The path-spelling gap (F1): accept it, or replace the two-path filter with a real-path comparison over all compose containers.

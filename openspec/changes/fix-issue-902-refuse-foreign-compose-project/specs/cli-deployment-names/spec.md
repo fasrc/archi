@@ -29,6 +29,11 @@ Before `DeploymentManager.delete_deployment` stops or removes anything for an ex
 - **THEN** the command exits with code 1 and prints the message, which names `old-chatbot` and `nr-override`
 - **AND** the lookup is the only engine command that ran, `remove_existing_deployment` did not run, no later step of the command ran, and the directory is unchanged
 
+#### Scenario: a refusal in the --force teardown stops the command
+- **WHEN** `ARCHI_DIR/archi-alpha` exists, `archi create --name alpha --force` runs, each lookup of the early check fails, and each lookup of the teardown prints `old-chatbot nr-override`
+- **THEN** the command exits with code 1 and prints the message, which names `old-chatbot` and `nr-override`
+- **AND** no `down` ran, no file was staged or written, the new deployment did not start, and the directory is unchanged
+
 #### Scenario: a symlinked deployment directory is also looked up by its real path
 - **WHEN** `ARCHI_DIR/archi-alpha` is a symlink to a directory `elsewhere/archi-real`, with `docker` or with `podman`
 - **THEN** archi runs the lookup for `ARCHI_DIR/archi-alpha`, then for the real path `elsewhere/archi-real`, and returns each container of another project once

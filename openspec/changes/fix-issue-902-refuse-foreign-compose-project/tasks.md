@@ -164,6 +164,19 @@
          `git push origin fix/issue-902-refuse-foreign-compose-project`. Do NOT edit the PR
          body or title; the wrap-up updates them.
 
+## 4. Review fix (nightly review, 2026-12-24)
+
+- [x] 4.1 Close the Codex adversarial-review finding (round 1, [high]) on the PR head
+      `3ac70058`: the `--force` teardown swallowed a confirmed refusal (design M1). Red
+      first: `tests/unit/test_force_teardown_foreign_refusal.py` (3 tests) gave `2 failed,
+      1 passed` (`DID NOT RAISE ForeignProjectError`; `create --force` exited 0 and printed
+      "created successfully" after the teardown refused). Then `delete_deployment` raises
+      `ForeignProjectError` (a `DeploymentError`), and `remove_existing_deployment` lets it
+      through and still logs each other teardown error. Mutants, each on the new file and
+      `tests/unit/test_deployment_manager_foreign_project.py`: re-raise every
+      `DeploymentError` gave `1 failed`; no re-raise gave `2 failed`; `delete_deployment`
+      raises a plain `DeploymentError` gave `2 failed`. Commit through the hook.
+
 ## Measured (Loop 1, 2026-12-24, `origin/dev` `2c1c9787`)
 
 SHA-256 sums of the patches:

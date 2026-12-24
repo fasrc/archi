@@ -16,7 +16,7 @@ Issue #902 is a deferred finding of the 2026-12-23 nightly review of PR #901 (#8
 - Tests: 1 new file `tests/unit/test_deployment_manager_foreign_project.py` (33 items). 4 existing files get the lookup in their expected command lists or their fakes (design D5).
 - Docs: the "**Compose project names:**" note of `docs/docs/cli_reference.md:119` says that the commands now refuse, keeps the measured podman-compose sentence, and keeps the listing and `rm -f` procedure as the remedy.
 
-Out of scope (design Non-Goals): `archi restart`; a change of the project of any deployment; a removal of the foreign containers by archi; a refusal that the `--force` teardown raises after the early check passed (design "Risks / Trade-offs").
+Out of scope (design Non-Goals): `archi restart`; a change of the project of any deployment; a removal of the foreign containers by archi. A refusal that the `--force` teardown raises after the early lookup failed stops the command (design "Risks / Trade-offs", M1).
 
 ## Capabilities
 
@@ -30,8 +30,8 @@ None in `openspec/specs/`. This change ADDs one requirement to the capability `c
 
 ## Impact
 
-- Code: `src/cli/managers/deployment_manager.py` (3 constants, 3 module functions, 1 method, 1 refusal in `delete_deployment`), `src/cli/utils/helpers.py` (`handle_existing_deployment`), `src/cli/cli_main.py` (2 call sites).
-- Tests: `tests/unit/test_deployment_manager_foreign_project.py` (new); `tests/unit/test_deployment_manager_compose_project.py`, `tests/unit/test_deployment_manager_remove_images.py`, `tests/unit/test_cli_delete_secret_masking.py` and `tests/unit/test_cli_secret_masking.py` (expected command lists, and fakes that answer the lookup).
+- Code: `src/cli/managers/deployment_manager.py` (3 constants, 3 module functions, 1 method, 1 refusal in `delete_deployment`), `src/cli/utils/helpers.py` (`handle_existing_deployment`; `remove_existing_deployment` lets the refusal through), `src/cli/cli_main.py` (2 call sites). The refusal is the exception class `ForeignProjectError`, a `DeploymentError` (PR #904 review).
+- Tests: `tests/unit/test_deployment_manager_foreign_project.py` and `tests/unit/test_force_teardown_foreign_refusal.py` (new); `tests/unit/test_deployment_manager_compose_project.py`, `tests/unit/test_deployment_manager_remove_images.py`, `tests/unit/test_cli_delete_secret_masking.py` and `tests/unit/test_cli_secret_masking.py` (expected command lists, and fakes that answer the lookup).
 - Docs: `docs/docs/cli_reference.md` (the "Compose project names" note).
 - Behavior: `archi delete` runs the lookup (one `ps -a` for a plain directory, two for a symlinked one) before it does anything else to an existing deployment. `archi create --force` (also with `--dry`) and `archi evaluate --force` run it in the early check, and a non-dry run runs it again inside the teardown (`delete_deployment`). Each command refuses if a container that compose made from the deployment directory is in another project. If the container engine does not answer, it logs a WARNING and continues as before.
 - 41 existing unit tests (create and evaluate with `--force` on an existing directory) now run a real `docker ps` or `podman ps` lookup, because they patch `delete_deployment` and not `CommandRunner.run_streaming`. The lookup is read-only. Measured on 2026-12-24: they pass with the engines on `PATH`, and they pass with no `docker` and no `podman` on `PATH` (the lookup then warns). See design "Risks / Trade-offs".

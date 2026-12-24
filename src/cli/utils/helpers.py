@@ -364,7 +364,10 @@ def remove_existing_deployment(
         return
 
     logger.info(f"Removing existing deployment at {base_dir}")
-    from src.cli.managers.deployment_manager import DeploymentManager
+    from src.cli.managers.deployment_manager import (
+        DeploymentManager,
+        ForeignProjectError,
+    )
     from src.cli.utils.redaction import deployment_secret_values
 
     # `compose down` reads the old deployment's .env, so its stderr can quote
@@ -379,6 +382,10 @@ def remove_existing_deployment(
             remove_volumes=False,
             remove_files=True,
         )
+    except ForeignProjectError:
+        # A refusal, not a failed cleanup: nothing was stopped or removed, so
+        # the caller must not write over the deployment (issue #902).
+        raise
     except Exception as e:
         logger.info(f"Warning: Could not clean up existing deployment: {e}")
 

@@ -30,6 +30,14 @@ class DeploymentError(Exception):
         super().__init__(message)
 
 
+class ForeignProjectError(DeploymentError):
+    """A refusal: compose made containers of the deployment in another project.
+
+    Nothing was stopped or removed (issue #902). The ``--force`` teardown lets
+    this error through, so that ``create`` does not write over the deployment.
+    """
+
+
 def lookup_directories(deployment_dir: Path) -> list[str]:
     """Return the working directories to look up for ``deployment_dir`` (issue #902).
 
@@ -334,7 +342,7 @@ class DeploymentManager:
             # the directory would go while they run (issue #902). Refuse first.
             foreign = self.foreign_project_containers(deployment_dir)
             if foreign:
-                raise DeploymentError(
+                raise ForeignProjectError(
                     self._mask(
                         foreign_containers_message(
                             f"delete deployment '{deployment_name}'",
