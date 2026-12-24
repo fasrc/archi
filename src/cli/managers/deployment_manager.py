@@ -13,6 +13,13 @@ from src.utils.logging import get_logger
 
 logger = get_logger(__name__)
 
+# The labels that compose sets on each container that it makes (issue #902).
+# Docker Compose writes the directory as given; podman-compose 1.4.0 writes
+# its real path.
+PROJECT_LABEL = "com.docker.compose.project"
+WORKING_DIR_LABEL = "com.docker.compose.project.working_dir"
+CONTAINER_PROJECT_FORMAT = '{{.Names}} {{.Label "%s"}}' % PROJECT_LABEL
+
 
 class DeploymentError(Exception):
     """Custom exception for deployment failures"""
@@ -21,6 +28,60 @@ class DeploymentError(Exception):
         self.exit_code = exit_code
         self.stderr = stderr
         super().__init__(message)
+
+
+def lookup_directories(deployment_dir: Path) -> list[str]:
+    """Return the working directories to look up for ``deployment_dir`` (issue #902).
+
+    Docker Compose labels a container with the directory as given;
+    podman-compose 1.4.0 with its real path. So: the absolute path, then the
+    real path if it differs.
+    """
+    directories = [str(deployment_dir.absolute())]
+    real_path = os.path.realpath(deployment_dir)
+    if real_path not in directories:
+        directories.append(real_path)
+    return directories
+
+
+def container_lookup_command(tool: str, directory: str) -> str:
+    """Return the ``ps`` command for the containers made from ``directory``."""
+    label = shlex.quote(f"label={WORKING_DIR_LABEL}={directory}")
+    format_ = shlex.quote(CONTAINER_PROJECT_FORMAT)
+    return f"{tool} ps -a --filter {label} --format {format_}"
+
+
+def foreign_containers_message(
+    action: str,
+    deployment_dir: Path,
+    containers: list[tuple[str, str]],
+    use_podman: bool = False,
+) -> str:
+    """Return the refusal for containers in another compose project (issue #902).
+
+    ``action`` completes "Refusing to ...", for example "delete deployment
+    'alpha'". The message names each container and its project, and gives the
+    command that lists them. The caller masks the secret values in it.
+    """
+    project = normalize_project_name(deployment_dir.name)
+    tool = "podman" if use_podman else "docker"
+    commands = " and ".join(
+        container_lookup_command(tool, directory)
+        for directory in lookup_directories(deployment_dir)
+    )
+    lines = [
+        f"Refusing to {action}: compose made these containers from "
+        f"{deployment_dir} in another compose project than '{project}':"
+    ]
+    lines += [f"  {name} (project '{other}')" for name, other in containers]
+    lines.append(
+        f"archi runs compose with -p {project}, so compose down can leave these "
+        "containers running. Nothing was stopped or removed. List the containers "
+        f"with: {commands} . Make sure that each container belongs to this "
+        f"deployment, remove it with '{tool} rm -f <name>', then run the command "
+        "again. See 'Compose project names' in the CLI reference."
+    )
+    return "\n".join(lines)
 
 
 class DeploymentManager:
@@ -66,6 +127,50 @@ class DeploymentManager:
         compose_file = deployment_dir / "compose.yaml"
         project = normalize_project_name(deployment_dir.name)
         return f"{self.compose_tool} -f {compose_file} -p {project}"
+
+    def foreign_project_containers(self, deployment_dir: Path) -> list[tuple[str, str]]:
+        """Return ``(name, project)`` of each container of another compose project.
+
+        An older archi did not pass ``-p``, so an override (for example
+        ``COMPOSE_PROJECT_NAME``) could put the containers of the deployment in
+        another project, which ``compose down -p <project>`` does not find
+        (issue #902). This lists the containers whose working-directory label
+        is the absolute path of ``deployment_dir`` or, if it differs, its real
+        path (podman-compose writes the real path), and returns each one whose
+        project label is not ``normalize_project_name(deployment_dir.name)``.
+        A lookup that fails gives a masked WARNING and no containers.
+
+        The ``ps`` output is read raw (as in ``_image_ids``, issue #872): a
+        masked label would differ from the project and refuse the
+        deployment's own containers. The returned names and projects are raw;
+        mask each message that holds them, and never log them.
+        """
+        project = normalize_project_name(deployment_dir.name)
+        tool = "podman" if self.use_podman else "docker"
+        found = []
+        for directory in lookup_directories(deployment_dir):
+            command = container_lookup_command(tool, directory)
+            try:
+                stdout, stderr, exit_code = self._run_streaming(
+                    command, cwd=deployment_dir, raw_stdout=True
+                )
+            except Exception as e:
+                logger.warning(
+                    f"Could not list the containers of {directory}: "
+                    f"{self._mask(str(e))}"
+                )
+                continue
+            if exit_code != 0:
+                logger.warning(
+                    f"Could not list the containers of {directory} "
+                    f"(exit code {exit_code}): {stderr.strip()}"
+                )
+                continue
+            for line in stdout.splitlines():
+                name, _, other = line.strip().partition(" ")
+                if name and other != project and (name, other) not in found:
+                    found.append((name, other))
+        return found
 
     def _mask(self, text: str) -> str:
         return mask_secret_values(text, self.secret_values)
@@ -225,6 +330,22 @@ class DeploymentManager:
         deployment_dir = Path(ARCHI_DIR) / f"archi-{deployment_name}"
 
         if deployment_dir.exists():
+            # compose down -p <project> would not find these containers, and
+            # the directory would go while they run (issue #902). Refuse first.
+            foreign = self.foreign_project_containers(deployment_dir)
+            if foreign:
+                raise DeploymentError(
+                    self._mask(
+                        foreign_containers_message(
+                            f"delete deployment '{deployment_name}'",
+                            deployment_dir,
+                            foreign,
+                            self.use_podman,
+                        )
+                    ),
+                    1,
+                )
+
             # Compose lists only the images of containers that exist, so read
             # the image IDs before compose down removes the containers.
             image_ids = self._image_ids(deployment_dir) if remove_images else []

@@ -296,13 +296,20 @@ def log_dependency_resolution(services: List[str], enabled_services: List[str]) 
             logger.info(f"Auto-enabling dependencies: {', '.join(added_services)}")
 
 
-def handle_existing_deployment(base_dir: Path, name: str, force: bool) -> None:
+def handle_existing_deployment(
+    base_dir: Path, name: str, force: bool, use_podman: bool = False
+) -> None:
     """Refuse an existing deployment unless --force was given. Non-destructive.
 
     This is the half that is safe to run early, and it is meant to: the
     "already exists" refusal should take precedence over unrelated config or
     secret errors, because an operator who did not pass --force has not asked
     us to replace anything and should be told that first.
+
+    Under --force it also refuses a deployment that has containers in another
+    compose project (issue #902): the teardown would not stop them. It only
+    reads container labels, and it runs before any file is written. The
+    message masks the deployment's secret values, as the teardown does.
 
     The destructive half lives in remove_existing_deployment().
     """
@@ -311,6 +318,27 @@ def handle_existing_deployment(base_dir: Path, name: str, force: bool) -> None:
             f"Deployment '{name}' already exists at {base_dir}.\n"
             f"Use --force to overwrite, or delete it first with: archi delete --name {name}"
         )
+    if base_dir.exists() and force:
+        from src.cli.managers.deployment_manager import (
+            DeploymentManager,
+            foreign_containers_message,
+        )
+        from src.cli.utils.redaction import (
+            deployment_secret_values,
+            mask_secret_values,
+        )
+
+        manager = DeploymentManager(
+            use_podman, secret_values=deployment_secret_values(base_dir)
+        )
+        foreign = manager.foreign_project_containers(base_dir)
+        if foreign:
+            message = foreign_containers_message(
+                f"replace deployment '{name}'", base_dir, foreign, use_podman
+            )
+            raise click.ClickException(
+                mask_secret_values(message, manager.secret_values)
+            )
 
 
 def remove_existing_deployment(

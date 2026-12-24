@@ -16,6 +16,7 @@ from src.cli.managers import deployment_manager as dm_module
 from src.cli.managers.deployment_manager import DeploymentManager
 from src.cli.utils.command_runner import CommandRunner
 from src.cli.utils.redaction import mask_secret_values
+from tests.unit.test_deployment_manager_foreign_project import lookup_commands
 
 # A short hex value (12 characters) that occurs inside an image ID.
 SECRET = "0123456789ab"
@@ -188,6 +189,8 @@ def _patch_compose(monkeypatch, *, images_exit_code=0, images_error=None):
                 stderr = f"Error: lookup failed for {IMAGE_ID}\n"
         elif command.endswith(" down"):
             containers.clear()
+        elif " ps -a " in command:
+            stdout = ""  # the #902 lookup: no container of another project
         else:
             stdout = f"Deleted: {IMAGE_ID}\n"
         if not raw_stdout:
@@ -209,6 +212,7 @@ def test_delete_reads_the_image_ids_before_compose_down(deployment_dir, monkeypa
     manager.delete_deployment("smoke", remove_images=True, remove_files=False)
 
     assert calls == [
+        *lookup_commands("docker", deployment_dir),
         f"{compose} images -q",
         f"{compose} down",
         f"docker rmi {IMAGE_ID}",
@@ -249,7 +253,11 @@ def test_a_failed_image_lookup_still_stops_the_deployment(
 
     manager.delete_deployment("smoke", remove_images=True, remove_files=False)
 
-    assert calls == [f"{compose} images -q", f"{compose} down"]
+    assert calls == [
+        *lookup_commands("docker", deployment_dir),
+        f"{compose} images -q",
+        f"{compose} down",
+    ]
     assert _messages(caplog, logging.WARNING) == warnings
     assert not any(SECRET in m for m in _messages(caplog))
 

@@ -52,7 +52,7 @@
 
 ## 1. Refuse a deployment whose containers are in another compose project
 
-- [ ] 1.1 Red then green for the refusal, in ONE commit (design D1-D6). Check the SHA-256 sums
+- [x] 1.1 Red then green for the refusal, in ONE commit (design D1-D6). Check the SHA-256 sums
       of both patches against "Measured". Call them `<A>` =
       `openspec/changes/fix-issue-902-refuse-foreign-compose-project/patches/A-tests.diff` and
       `<B>` =
