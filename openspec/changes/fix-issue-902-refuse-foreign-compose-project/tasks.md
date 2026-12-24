@@ -139,7 +139,7 @@
 
 ## 3. Close the post-PR verification findings (ultracode wrap-up, 2026-12-24)
 
-- [ ] 3.1 Close the post-PR findings O1, O2 and R1 in ONE commit, then push. Call `<C>` =
+- [x] 3.1 Close the post-PR findings O1, O2 and R1 in ONE commit, then push. Call `<C>` =
       `openspec/changes/fix-issue-902-refuse-foreign-compose-project/patches/C-post-pr-findings.diff`.
       Check its SHA-256 sum against "Measured". `<FILES>` is the list of task 1.1.
       1. `git apply --check -p1 <C>`, then `git apply -p1 <C>`. The patch changes no `src/`

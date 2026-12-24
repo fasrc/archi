@@ -13,6 +13,7 @@ they stop or remove anything, if one of them is in another project.
 no records in a CLI test. The CLI tests read `result.output`.
 """
 
+import itertools
 import logging
 import os
 import shlex
@@ -24,6 +25,7 @@ from click.testing import CliRunner
 from src.cli import cli_main
 from src.cli.managers import deployment_manager as dm_module
 from src.cli.managers.deployment_manager import DeploymentError, DeploymentManager
+from src.cli.managers.volume_manager import VolumeManager
 from src.cli.utils.command_runner import CommandRunner
 from src.cli.utils.helpers import handle_existing_deployment
 from tests.unit.test_cli_create_dev_smoke import (
@@ -215,6 +217,35 @@ def test_a_failed_lookup_of_one_path_does_not_hide_the_other(
     ]
 
 
+def test_a_raised_lookup_of_one_path_does_not_hide_the_other(
+    tmp_path, archi_dir, runner, monkeypatch, caplog
+):
+    # The test above makes the first lookup exit non-zero; here it raises.
+    target = _deployment(tmp_path.resolve() / "elsewhere" / "archi-real")
+    link = archi_dir / "archi-alpha"
+    link.symlink_to(target, target_is_directory=True)
+    runner["ps"][str(target)] = FOREIGN
+
+    def _run_streaming(command, cwd=None, *, redact=(), raw_stdout=False):
+        runner["calls"].append(command)
+        directory = shlex.split(command)[4].split("=", 2)[2]
+        if directory == str(link):
+            raise OSError("engine socket closed")
+        return runner["ps"].get(directory, ""), "", 0
+
+    monkeypatch.setattr(CommandRunner, "run_streaming", staticmethod(_run_streaming))
+    caplog.set_level(logging.DEBUG, logger=dm_module.__name__)
+
+    found = DeploymentManager(True).foreign_project_containers(link)
+
+    assert found == [("old-chatbot", "nr-override")]
+    assert len(runner["calls"]) == 2, runner["calls"]
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert warnings == [
+        f"Could not list the containers of {link}: engine socket closed"
+    ]
+
+
 def test_the_project_is_the_normalized_directory_name(archi_dir, runner):
     # Compose normalizes the directory name archi-Alpha to the project
     # archi-alpha, so these containers belong to the deployment.
@@ -243,6 +274,46 @@ def test_delete_refuses_a_container_of_another_project(
     assert runner["calls"] == [lookup_command(tool, directory)]
     assert (directory / "marker.txt").exists()
     assert (directory / "compose.yaml").exists()
+
+
+@TOOLS
+@pytest.mark.parametrize(
+    ("remove_images", "remove_volumes", "remove_files"),
+    list(itertools.product([False, True], repeat=3)),
+)
+def test_delete_refuses_with_each_combination_of_flags(
+    archi_dir,
+    runner,
+    monkeypatch,
+    use_podman,
+    tool,
+    remove_images,
+    remove_volumes,
+    remove_files,
+):
+    # --keep-files and --rmv refuse too: nothing is stopped or removed.
+    directory = _deployment(archi_dir / "archi-alpha")
+    runner["ps"][str(directory)] = FOREIGN
+    volumes = []
+    monkeypatch.setattr(
+        VolumeManager,
+        "remove_deployment_volumes",
+        lambda self, *args, **kwargs: volumes.append(args),
+    )
+
+    with pytest.raises(DeploymentError) as error:
+        DeploymentManager(use_podman).delete_deployment(
+            "alpha",
+            remove_images=remove_images,
+            remove_volumes=remove_volumes,
+            remove_files=remove_files,
+        )
+
+    assert error.value.exit_code == 1
+    _assert_refusal(str(error.value), directory, tool)
+    assert runner["calls"] == [lookup_command(tool, directory)]
+    assert volumes == []
+    assert (directory / "marker.txt").exists()
 
 
 @TOOLS
