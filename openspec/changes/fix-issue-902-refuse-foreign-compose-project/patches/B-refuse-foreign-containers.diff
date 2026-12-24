@@ -1,0 +1,247 @@
+diff --git a/docs/docs/cli_reference.md b/docs/docs/cli_reference.md
+index 1823f5b6..9bfd0ff2 100644
+--- a/docs/docs/cli_reference.md
++++ b/docs/docs/cli_reference.md
+@@ -116,7 +116,7 @@ archi delete -n my-archi --rmi
+ 
+ **Deployment names:** a `--name` value must not be empty and must not start or end with whitespace. `archi create`, `archi delete`, `archi restart`, `archi evaluate` and `archi sources build` refuse such a name before they do any work, so that `--name "alpha "` can never select the deployment `alpha`. An older `archi create` can have made a deployment directory with such a name. `archi delete --list` shows that name in quotes, for example `'alpha '`, and `archi delete --name` refuses it. Do not run `docker compose` or `podman compose` in that directory: compose removes the whitespace from the project name, so in the directory `archi-alpha ` it acts on the project `archi-alpha`, which is the deployment `alpha`. To remove the legacy deployment, list each container of that project with the directory that compose made it from: `docker ps -a --filter label=com.docker.compose.project=archi-alpha --format '{{.Names}} {{printf "%q" (.Label "com.docker.compose.project.working_dir")}}'` (`podman ps -a` takes the same options). A `docker ps` filter on the directory label does not find a directory whose name ends with whitespace. Remove with `docker rm -f` (or `podman rm -f`) only the containers whose quoted directory shows the whitespace, then delete the directory.
+ 
+-**Compose project names:** compose names a project after the directory of its compose file. It changes the name to lowercase and removes each character that is not `a-z`, `0-9`, `-` or `_`. So `archi-Alpha`, `archi-alpha.` and `archi-alpha` are all the project `archi-alpha`, and a compose command in one of these directories acts on the containers of the others. archi passes this project name to each compose command that it runs, with `-p`. So `COMPOSE_PROJECT_NAME` (in the shell or in the `.env` file of the deployment), a `name:` key in `compose.yaml` and a symlink in place of the deployment directory do not change the project of an archi command. An older archi did not pass `-p`. If one of these was in effect when an older archi made a deployment, the containers of that deployment are in another project. With Docker Compose, `archi delete` and `archi create --force` do not stop these containers, because `compose down` finds no container in the project of the deployment. The command then removes the deployment directory as usual (`archi delete --keep-files` keeps it), and the containers continue to run. podman-compose 1.4.0 stops and removes containers by name: its `compose down` also removes each container that has a fixed `container_name` in `compose.yaml` (each archi service except `grader` and `mattermost`), but no other container of the other project. Before you run one of these commands for such a deployment, list the containers that compose made from its directory: `docker ps -a --filter label=com.docker.compose.project.working_dir=<directory> --format '{{.Names}} {{.Label "com.docker.compose.project"}}'`. `<directory>` is the absolute path of the deployment directory. With `podman ps -a`, use the real path of the directory, because podman-compose resolves symlinks. The list shows each container with its project. Make sure that each container belongs to this deployment: a container of another deployment that uses the same directory can also show in the list. Remove only the containers of this deployment with `docker rm -f` (or `podman rm -f`), then run the archi command. `archi create`, `archi delete`, `archi restart` and `archi evaluate` refuse a `--name` when another directory directly in `ARCHI_DIR` gives the same project name, and the message names each directory. A second name of the same directory, for example `archi-Alpha` for `archi-alpha` on a case-insensitive file system, is not another directory. This includes a legacy directory such as `archi-alpha `: while it exists, `archi delete --name alpha` refuses. A `--name` value must also not hold `/` or a NUL character, so that a name such as `alpha/.` can not select the directory of another name. Before you run the command again, decide which directory to keep. Remove the other directory and its containers with the steps above: list the containers of the project with their directory, and remove only the containers that show the directory that you remove.
++**Compose project names:** compose names a project after the directory of its compose file. It changes the name to lowercase and removes each character that is not `a-z`, `0-9`, `-` or `_`. So `archi-Alpha`, `archi-alpha.` and `archi-alpha` are all the project `archi-alpha`, and a compose command in one of these directories acts on the containers of the others. archi passes this project name to each compose command that it runs, with `-p`. So `COMPOSE_PROJECT_NAME` (in the shell or in the `.env` file of the deployment), a `name:` key in `compose.yaml` and a symlink in place of the deployment directory do not change the project of an archi command. An older archi did not pass `-p`. If one of these was in effect when an older archi made a deployment, the containers of that deployment are in another project. With Docker Compose, `compose down` does not find these containers, because they are not in the project of the deployment. podman-compose 1.4.0 stops and removes containers by name: its `compose down` also removes each container that has a fixed `container_name` in `compose.yaml` (each archi service except `grader` and `mattermost`), but no other container of the other project. So `archi delete`, `archi create --force` (also with `--dry`) and `archi evaluate --force` first list the containers that compose made from the deployment directory: `docker ps -a --filter label=com.docker.compose.project.working_dir=<directory> --format '{{.Names}} {{.Label "com.docker.compose.project"}}'` (`podman ps -a` with `--podman`). `<directory>` is the absolute path of the deployment directory and, if it is different, its real path, because podman-compose resolves symlinks. If a container in the list is in another project, the command refuses: it stops and removes nothing, and it prints each such container with its project and the listing command. The message masks each secret value of the deployment, as each archi message does; if a name shows `[REDACTED]`, run the listing command to see it. If the container engine does not answer, the command logs a warning and continues as before. Before you run the command again, make sure that each container in the list belongs to this deployment: a container of another deployment that uses the same directory can also show in the list. Remove only the containers of this deployment with `docker rm -f <name>` (or `podman rm -f <name>`). `archi create`, `archi delete`, `archi restart` and `archi evaluate` refuse a `--name` when another directory directly in `ARCHI_DIR` gives the same project name, and the message names each directory. A second name of the same directory, for example `archi-Alpha` for `archi-alpha` on a case-insensitive file system, is not another directory. This includes a legacy directory such as `archi-alpha `: while it exists, `archi delete --name alpha` refuses. A `--name` value must also not hold `/` or a NUL character, so that a name such as `alpha/.` can not select the directory of another name. Before you run the command again, decide which directory to keep. Remove the other directory and its containers with the steps above: list the containers of the project with their directory, and remove only the containers that show the directory that you remove.
+ 
+ ---
+ 
+diff --git a/src/cli/cli_main.py b/src/cli/cli_main.py
+index f65d656d..94552ecb 100644
+--- a/src/cli/cli_main.py
++++ b/src/cli/cli_main.py
+@@ -205,7 +205,9 @@ def create(
+         base_dir = Path(ARCHI_DIR) / f"archi-{name}"
+         # Compose would run this deployment in another directory's project (#887).
+         refuse_project_collision(Path(ARCHI_DIR), name)
+-        handle_existing_deployment(base_dir, name, force)
++        handle_existing_deployment(
++            base_dir, name, force, other_flags.get("podman", False)
++        )
+ 
+         # Initialize managers
+         config_manager = ConfigurationManager(config_files, env)
+@@ -985,7 +987,9 @@ def evaluate(
+         # deterministic render failures. Only non-deterministic failures (a port
+         # held by another process, a full disk, compose up) remain below the
+         # teardown.
+-        handle_existing_deployment(base_dir, name, force)
++        handle_existing_deployment(
++            base_dir, name, force, other_flags.get("podman", False)
++        )
+ 
+         secrets_manager = SecretsManager(env_file, config_manager)
+         secret_values = tuple(secrets_manager.secrets.values())
+diff --git a/src/cli/managers/deployment_manager.py b/src/cli/managers/deployment_manager.py
+index 37abb732..3dce0a9e 100644
+--- a/src/cli/managers/deployment_manager.py
++++ b/src/cli/managers/deployment_manager.py
+@@ -13,6 +13,13 @@ from src.utils.logging import get_logger
+ 
+ logger = get_logger(__name__)
+ 
++# The labels that compose sets on each container that it makes (issue #902).
++# Docker Compose writes the directory as given; podman-compose 1.4.0 writes
++# its real path.
++PROJECT_LABEL = "com.docker.compose.project"
++WORKING_DIR_LABEL = "com.docker.compose.project.working_dir"
++CONTAINER_PROJECT_FORMAT = '{{.Names}} {{.Label "%s"}}' % PROJECT_LABEL
++
+ 
+ class DeploymentError(Exception):
+     """Custom exception for deployment failures"""
+@@ -23,6 +30,60 @@ class DeploymentError(Exception):
+         super().__init__(message)
+ 
+ 
++def lookup_directories(deployment_dir: Path) -> list[str]:
++    """Return the working directories to look up for ``deployment_dir`` (issue #902).
++
++    Docker Compose labels a container with the directory as given;
++    podman-compose 1.4.0 with its real path. So: the absolute path, then the
++    real path if it differs.
++    """
++    directories = [str(deployment_dir.absolute())]
++    real_path = os.path.realpath(deployment_dir)
++    if real_path not in directories:
++        directories.append(real_path)
++    return directories
++
++
++def container_lookup_command(tool: str, directory: str) -> str:
++    """Return the ``ps`` command for the containers made from ``directory``."""
++    label = shlex.quote(f"label={WORKING_DIR_LABEL}={directory}")
++    format_ = shlex.quote(CONTAINER_PROJECT_FORMAT)
++    return f"{tool} ps -a --filter {label} --format {format_}"
++
++
++def foreign_containers_message(
++    action: str,
++    deployment_dir: Path,
++    containers: list[tuple[str, str]],
++    use_podman: bool = False,
++) -> str:
++    """Return the refusal for containers in another compose project (issue #902).
++
++    ``action`` completes "Refusing to ...", for example "delete deployment
++    'alpha'". The message names each container and its project, and gives the
++    command that lists them. The caller masks the secret values in it.
++    """
++    project = normalize_project_name(deployment_dir.name)
++    tool = "podman" if use_podman else "docker"
++    commands = " and ".join(
++        container_lookup_command(tool, directory)
++        for directory in lookup_directories(deployment_dir)
++    )
++    lines = [
++        f"Refusing to {action}: compose made these containers from "
++        f"{deployment_dir} in another compose project than '{project}':"
++    ]
++    lines += [f"  {name} (project '{other}')" for name, other in containers]
++    lines.append(
++        f"archi runs compose with -p {project}, so compose down can leave these "
++        "containers running. Nothing was stopped or removed. List the containers "
++        f"with: {commands} . Make sure that each container belongs to this "
++        f"deployment, remove it with '{tool} rm -f <name>', then run the command "
++        "again. See 'Compose project names' in the CLI reference."
++    )
++    return "\n".join(lines)
++
++
+ class DeploymentManager:
+     """Manages container deployment using Compose"""
+ 
+@@ -67,6 +128,50 @@ class DeploymentManager:
+         project = normalize_project_name(deployment_dir.name)
+         return f"{self.compose_tool} -f {compose_file} -p {project}"
+ 
++    def foreign_project_containers(self, deployment_dir: Path) -> list[tuple[str, str]]:
++        """Return ``(name, project)`` of each container of another compose project.
++
++        An older archi did not pass ``-p``, so an override (for example
++        ``COMPOSE_PROJECT_NAME``) could put the containers of the deployment in
++        another project, which ``compose down -p <project>`` does not find
++        (issue #902). This lists the containers whose working-directory label
++        is the absolute path of ``deployment_dir`` or, if it differs, its real
++        path (podman-compose writes the real path), and returns each one whose
++        project label is not ``normalize_project_name(deployment_dir.name)``.
++        A lookup that fails gives a masked WARNING and no containers.
++
++        The ``ps`` output is read raw (as in ``_image_ids``, issue #872): a
++        masked label would differ from the project and refuse the
++        deployment's own containers. The returned names and projects are raw;
++        mask each message that holds them, and never log them.
++        """
++        project = normalize_project_name(deployment_dir.name)
++        tool = "podman" if self.use_podman else "docker"
++        found = []
++        for directory in lookup_directories(deployment_dir):
++            command = container_lookup_command(tool, directory)
++            try:
++                stdout, stderr, exit_code = self._run_streaming(
++                    command, cwd=deployment_dir, raw_stdout=True
++                )
++            except Exception as e:
++                logger.warning(
++                    f"Could not list the containers of {directory}: "
++                    f"{self._mask(str(e))}"
++                )
++                continue
++            if exit_code != 0:
++                logger.warning(
++                    f"Could not list the containers of {directory} "
++                    f"(exit code {exit_code}): {stderr.strip()}"
++                )
++                continue
++            for line in stdout.splitlines():
++                name, _, other = line.strip().partition(" ")
++                if name and other != project and (name, other) not in found:
++                    found.append((name, other))
++        return found
++
+     def _mask(self, text: str) -> str:
+         return mask_secret_values(text, self.secret_values)
+ 
+@@ -225,6 +330,22 @@ class DeploymentManager:
+         deployment_dir = Path(ARCHI_DIR) / f"archi-{deployment_name}"
+ 
+         if deployment_dir.exists():
++            # compose down -p <project> would not find these containers, and
++            # the directory would go while they run (issue #902). Refuse first.
++            foreign = self.foreign_project_containers(deployment_dir)
++            if foreign:
++                raise DeploymentError(
++                    self._mask(
++                        foreign_containers_message(
++                            f"delete deployment '{deployment_name}'",
++                            deployment_dir,
++                            foreign,
++                            self.use_podman,
++                        )
++                    ),
++                    1,
++                )
++
+             # Compose lists only the images of containers that exist, so read
+             # the image IDs before compose down removes the containers.
+             image_ids = self._image_ids(deployment_dir) if remove_images else []
+diff --git a/src/cli/utils/helpers.py b/src/cli/utils/helpers.py
+index a4b5d6c9..8c0984b0 100644
+--- a/src/cli/utils/helpers.py
++++ b/src/cli/utils/helpers.py
+@@ -296,7 +296,9 @@ def log_dependency_resolution(services: List[str], enabled_services: List[str])
+             logger.info(f"Auto-enabling dependencies: {', '.join(added_services)}")
+ 
+ 
+-def handle_existing_deployment(base_dir: Path, name: str, force: bool) -> None:
++def handle_existing_deployment(
++    base_dir: Path, name: str, force: bool, use_podman: bool = False
++) -> None:
+     """Refuse an existing deployment unless --force was given. Non-destructive.
+ 
+     This is the half that is safe to run early, and it is meant to: the
+@@ -304,6 +306,11 @@ def handle_existing_deployment(base_dir: Path, name: str, force: bool) -> None:
+     secret errors, because an operator who did not pass --force has not asked
+     us to replace anything and should be told that first.
+ 
++    Under --force it also refuses a deployment that has containers in another
++    compose project (issue #902): the teardown would not stop them. It only
++    reads container labels, and it runs before any file is written. The
++    message masks the deployment's secret values, as the teardown does.
++
+     The destructive half lives in remove_existing_deployment().
+     """
+     if base_dir.exists() and not force:
+@@ -311,6 +318,27 @@ def handle_existing_deployment(base_dir: Path, name: str, force: bool) -> None:
+             f"Deployment '{name}' already exists at {base_dir}.\n"
+             f"Use --force to overwrite, or delete it first with: archi delete --name {name}"
+         )
++    if base_dir.exists() and force:
++        from src.cli.managers.deployment_manager import (
++            DeploymentManager,
++            foreign_containers_message,
++        )
++        from src.cli.utils.redaction import (
++            deployment_secret_values,
++            mask_secret_values,
++        )
++
++        manager = DeploymentManager(
++            use_podman, secret_values=deployment_secret_values(base_dir)
++        )
++        foreign = manager.foreign_project_containers(base_dir)
++        if foreign:
++            message = foreign_containers_message(
++                f"replace deployment '{name}'", base_dir, foreign, use_podman
++            )
++            raise click.ClickException(
++                mask_secret_values(message, manager.secret_values)
++            )
+ 
+ 
+ def remove_existing_deployment(
