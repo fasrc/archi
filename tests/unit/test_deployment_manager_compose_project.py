@@ -14,6 +14,7 @@ import pytest
 from src.cli.managers.deployment_manager import DeploymentManager
 from src.cli.utils.command_runner import CommandRunner
 from src.cli.utils.deployment_name import compose_project_name
+from tests.unit.test_deployment_manager_foreign_project import lookup_commands
 
 TOOLS = pytest.mark.parametrize(
     ("use_podman", "tool"),
@@ -104,8 +105,13 @@ def test_delete_names_the_project(
         name, remove_images=True, remove_files=False
     )
 
+    # The #902 lookup comes first; it finds no container here.
     prefix = _prefix(tool, directory, name)
-    assert commands == [f"{prefix} images -q", f"{prefix} down"]
+    assert commands == [
+        *lookup_commands(tool.split()[0], directory),
+        f"{prefix} images -q",
+        f"{prefix} down",
+    ]
 
 
 @TOOLS
@@ -122,8 +128,11 @@ def test_compose_project_name_in_the_environment_changes_nothing(
     manager.delete_deployment("alpha", remove_images=True, remove_files=False)
 
     prefix = f"{tool} -f {directory / 'compose.yaml'} -p archi-alpha "
-    assert len(commands) == 4, commands
-    assert all(command.startswith(prefix) for command in commands), commands
+    compose = [command for command in commands if " ps -a " not in command]
+    lookups = [command for command in commands if " ps -a " in command]
+    assert lookups == lookup_commands(tool.split()[0], directory), commands
+    assert len(compose) == 4, commands
+    assert all(command.startswith(prefix) for command in compose), commands
     assert not any("archi-other" in command for command in commands), commands
 
 
@@ -145,4 +154,8 @@ def test_a_symlinked_directory_keeps_the_project_of_its_own_name(
     )
 
     prefix = f"{tool} -f {archi_dir / 'archi-beta' / 'compose.yaml'} -p archi-beta"
-    assert commands == [f"{prefix} images -q", f"{prefix} down"]
+    assert commands == [
+        *lookup_commands(tool.split()[0], archi_dir / "archi-beta"),
+        f"{prefix} images -q",
+        f"{prefix} down",
+    ]

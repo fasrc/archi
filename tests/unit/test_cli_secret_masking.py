@@ -226,6 +226,8 @@ def test_force_teardown_masks_the_old_deployment_secrets(
     deployment_dir = _write_deployment(archi_home)
 
     def _run_streaming(command, cwd=None, **kwargs):
+        if " ps -a " in command:
+            return "", "", 0  # the #902 lookup finds no container
         return "", f"{COMPOSE_STDERR}git token {FAKE_TOKEN}\n", 1
 
     monkeypatch.setattr(CommandRunner, "run_streaming", staticmethod(_run_streaming))

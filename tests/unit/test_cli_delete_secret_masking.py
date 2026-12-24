@@ -37,6 +37,8 @@ def test_delete_masks_the_deployment_secrets_in_compose_down_output(
 
     def _run_streaming(command, cwd=None, **kwargs):
         commands.append(command)
+        if " ps -a " in command:
+            return "", "", 0  # the #902 lookup finds no container
         return "", DOWN_STDERR, 1
 
     monkeypatch.setattr(CommandRunner, "run_streaming", staticmethod(_run_streaming))
@@ -44,7 +46,8 @@ def test_delete_masks_the_deployment_secrets_in_compose_down_output(
     result = CliRunner().invoke(cli_main.delete, ["--name", "smoke"])
 
     assert result.exit_code == 0, result.output
-    assert len(commands) == 1 and commands[0].endswith(" down"), commands
+    assert len(commands) == 2, commands
+    assert " ps -a " in commands[0] and commands[1].endswith(" down"), commands
     for value in (FAKE_KEY, FAKE_TOKEN):
         assert value not in result.output, result.output
     assert "Warning output:" in result.output, result.output
@@ -68,6 +71,8 @@ def test_delete_masks_a_secret_that_changes_while_rmv_waits_for_confirmation(
         return True
 
     def _run_streaming(command, cwd=None, **kwargs):
+        if " ps -a " in command:
+            return "", "", 0  # the #902 lookup finds no container
         return "", f"git token {new_token}\n", 1
 
     monkeypatch.setattr(cli_main.click, "confirm", _confirm)

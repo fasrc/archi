@@ -205,7 +205,9 @@ def create(
         base_dir = Path(ARCHI_DIR) / f"archi-{name}"
         # Compose would run this deployment in another directory's project (#887).
         refuse_project_collision(Path(ARCHI_DIR), name)
-        handle_existing_deployment(base_dir, name, force)
+        handle_existing_deployment(
+            base_dir, name, force, other_flags.get("podman", False)
+        )
 
         # Initialize managers
         config_manager = ConfigurationManager(config_files, env)
@@ -985,7 +987,9 @@ def evaluate(
         # deterministic render failures. Only non-deterministic failures (a port
         # held by another process, a full disk, compose up) remain below the
         # teardown.
-        handle_existing_deployment(base_dir, name, force)
+        handle_existing_deployment(
+            base_dir, name, force, other_flags.get("podman", False)
+        )
 
         secrets_manager = SecretsManager(env_file, config_manager)
         secret_values = tuple(secrets_manager.secrets.values())
