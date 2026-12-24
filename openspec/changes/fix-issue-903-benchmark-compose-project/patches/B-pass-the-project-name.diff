@@ -1,0 +1,127 @@
+diff --git i/scripts/benchmarking/feature_matrix/lib.sh w/scripts/benchmarking/feature_matrix/lib.sh
+index 31fdf205..3e0acc65 100755
+--- i/scripts/benchmarking/feature_matrix/lib.sh
++++ w/scripts/benchmarking/feature_matrix/lib.sh
+@@ -267,6 +267,17 @@ EOF
+ }
+ 
+ fm_stack_dir() { printf '%s/archi-%s\n' "$ARCHI_DIR" "$1"; }
++# The compose project of the stack's deployment. archi passes `-p` with the name that compose
++# derives from the directory archi-<stack> (issue #897); each compose call of a wrapper passes
++# the same `-p` (issue #903), so COMPOSE_PROJECT_NAME cannot send it to another project. A
++# stack name of only A-Z, a-z, 0-9, '_' and '-' makes that name the lowercase of
++# archi-<stack>; any other character is refused. Call it only in an assignment,
++# PROJECT="$(fm_stack_project "$STACK")": there `set -e` stops the wrapper on a refusal,
++# but a failed $(...) in the arguments of a command gives that command an empty -p.
++fm_stack_project() { # $1 = stack name -> archi-<stack name in lowercase>
++  [[ "${1:-}" =~ ^[A-Za-z0-9_-]+$ ]] || fm_die "bad stack name '${1:-}' (letters, digits, '_' and '-' only)"
++  printf 'archi-%s\n' "$1" | tr '[:upper:]' '[:lower:]'
++}
+ fm_pin_file()  { printf '%s/corpus-pin-%s\n' "$FM_OUT" "$1"; }
+ fm_ledger()    { printf '%s/ledger.json\n' "$FM_OUT"; }
+ 
+diff --git i/scripts/benchmarking/feature_matrix/reseed_arm.sh w/scripts/benchmarking/feature_matrix/reseed_arm.sh
+index 78d0097a..aaa72847 100755
+--- i/scripts/benchmarking/feature_matrix/reseed_arm.sh
++++ w/scripts/benchmarking/feature_matrix/reseed_arm.sh
+@@ -29,6 +29,7 @@ while [ $# -gt 0 ]; do
+     *) fm_die "unknown option $1" ;;
+   esac
+ done
++PROJECT="$(fm_stack_project "$STACK")"   # refuses a bad --stack before any docker call
+ fm_require_arm_yaml "$ARM" "$YAML"
+ fm_require_lock "$YAML"
+ fm_require_locked_arm "$ARM" "$YAML"
+@@ -75,7 +76,7 @@ print("\n".join(changed) if changed else "no retrieval key differs from the rend
+ EOF
+ 
+ fm_log "re-seeding static_config for $STACK"
+-"$FM_DOCKER" compose -f "$STACK_DIR/compose.yaml" up --force-recreate config-seed
++"$FM_DOCKER" compose -f "$STACK_DIR/compose.yaml" -p "$PROJECT" up --force-recreate config-seed
+ if [ "$NO_RUN" = true ]; then
+   fm_require_pinned_corpus "$STACK"
+   fm_ledger_append "$(printf '{"arm":"%s","kind":"reseed","stack":"%s","config":"%s","at":"%s","lock_sha256":"%s"}' "$ARM" "$STACK" "$YAML" "$(fm_now)" "$(fm_lock_sha)")"
+@@ -83,7 +84,7 @@ if [ "$NO_RUN" = true ]; then
+   exit 0
+ fi
+ "$FM_DOCKER" rm -f "benchmarking-$STACK" >/dev/null 2>&1 || true
+-"$FM_DOCKER" compose -f "$STACK_DIR/compose.yaml" up --no-deps -d benchmark
++"$FM_DOCKER" compose -f "$STACK_DIR/compose.yaml" -p "$PROJECT" up --no-deps -d benchmark
+ fm_require_pinned_corpus "$STACK"
+ fm_ledger_append "$(printf '{"arm":"%s","kind":"ragas-start","stack":"%s","config":"%s","started":"%s","rerun":true,"reseed":true,"lock_sha256":"%s","code_sha":"%s"}' "$ARM" "$STACK" "$YAML" "$(fm_now)" "$(fm_lock_sha)" "$(fm_code_sha)")"
+ fm_log "arm $ARM running on $STACK after re-seed; follow: $FM_DOCKER logs -f benchmarking-$STACK"
+diff --git i/scripts/benchmarking/feature_matrix/run_arm.sh w/scripts/benchmarking/feature_matrix/run_arm.sh
+index 19554793..841b05fc 100755
+--- i/scripts/benchmarking/feature_matrix/run_arm.sh
++++ w/scripts/benchmarking/feature_matrix/run_arm.sh
+@@ -28,6 +28,7 @@ if [ "${1:-}" = --sweep ]; then
+     esac
+   done
+   fm_require_stack_name "$STACK"
++  PROJECT="$(fm_stack_project "$STACK")"
+   LOCK="$(fm_sweep_lock_file "$STACK")"
+   mkdir -p "$FM_OUT"
+   if [ "$RERUN" = false ]; then
+@@ -52,7 +53,7 @@ if [ "${1:-}" = --sweep ]; then
+     }
+     check_pins
+     "$FM_DOCKER" rm -f "benchmarking-$STACK" >/dev/null 2>&1 || true
+-    "$FM_DOCKER" compose -f "$(fm_stack_dir "$STACK")/compose.yaml" up --no-deps -d benchmark
++    "$FM_DOCKER" compose -f "$(fm_stack_dir "$STACK")/compose.yaml" -p "$PROJECT" up --no-deps -d benchmark
+     check_pins
+   fi
+   fm_ledger_append "$(printf '{"kind":"ragas-start","sweep":true,"stack":"%s","sweep_dir":"%s","started":"%s","rerun":%s,"lock_sha256":"%s","code_sha":"%s"}' "$STACK" "$SWEEP_DIR" "$(fm_now)" "$RERUN" "$(fm_sha256 "$LOCK")" "$(fm_code_sha)")"
+@@ -72,6 +73,7 @@ while [ $# -gt 0 ]; do
+     *) YAML="$1"; shift ;;
+   esac
+ done
++PROJECT="$(fm_stack_project "$STACK")"   # refuses a bad --stack before any docker or archi call
+ 
+ mkdir -p "$FM_OUT"
+ 
+@@ -107,7 +109,7 @@ fm_require_stack_up "$STACK"
+ [ "$(fm_container_state "benchmarking-$STACK")" != "running" ] || fm_die "a benchmark run is still in flight on $STACK"
+ fm_require_pinned_corpus "$STACK"
+ "$FM_DOCKER" rm -f "benchmarking-$STACK" >/dev/null 2>&1 || true
+-"$FM_DOCKER" compose -f "$STACK_DIR/compose.yaml" up --no-deps -d benchmark
++"$FM_DOCKER" compose -f "$STACK_DIR/compose.yaml" -p "$PROJECT" up --no-deps -d benchmark
+ fm_require_pinned_corpus "$STACK"
+ fm_ledger_append "$(printf '{"arm":"%s","kind":"ragas-start","stack":"%s","started":"%s","rerun":true,"lock_sha256":"%s","code_sha":"%s"}' "$ARM" "$STACK" "$(fm_now)" "$(fm_lock_sha)" "$(fm_code_sha)")"
+ fm_log "arm $ARM re-run started on $STACK (benchmark container only)"
+diff --git i/scripts/benchmarking/rebuild_benchmark.sh w/scripts/benchmarking/rebuild_benchmark.sh
+index 5c37dd22..8cbd9c17 100755
+--- i/scripts/benchmarking/rebuild_benchmark.sh
++++ w/scripts/benchmarking/rebuild_benchmark.sh
+@@ -51,6 +51,19 @@ while [[ $# -gt 0 ]]; do
+     esac
+ done
+ 
++# archi passes the compose project name that compose derives from the directory
++# archi-<name> with -p (issue #897). Pass the same -p here (issue #903), so that
++# COMPOSE_PROJECT_NAME cannot send these calls to another project. Only A-Z, a-z,
++# 0-9, - and _ are allowed in the name, so that project name is the lowercase
++# directory name.
++case "$NAME" in
++    ''|*[!A-Za-z0-9_-]*)
++        echo "ERROR: '$NAME' is not a valid deployment name (allowed: letters, digits, - and _)" >&2
++        exit 2
++        ;;
++esac
++PROJECT="archi-$(printf '%s' "$NAME" | tr '[:upper:]' '[:lower:]')"
++
+ DEPLOY_DIR="${HOME}/.archi/archi-${NAME}"
+ COMPOSE_FILE="${DEPLOY_DIR}/compose.yaml"
+ CONTAINER="benchmarking-${NAME}"
+@@ -85,10 +98,10 @@ echo "==> Stopping ${CONTAINER}..."
+ docker stop "$CONTAINER" 2>/dev/null || echo "    (not running; continuing)"
+ 
+ echo "==> Rebuilding benchmark service (--no-cache)..."
+-docker compose -f "$COMPOSE_FILE" build --no-cache benchmark
++docker compose -f "$COMPOSE_FILE" -p "$PROJECT" build --no-cache benchmark
+ 
+ echo "==> Starting benchmark service..."
+-docker compose -f "$COMPOSE_FILE" up -d benchmark
++docker compose -f "$COMPOSE_FILE" -p "$PROJECT" up -d benchmark
+ 
+ if [[ "$FOLLOW" == "true" ]]; then
+     echo "==> Tailing logs (Ctrl+C to detach; container keeps running)..."

@@ -1,0 +1,194 @@
+diff --git i/scripts/benchmarking/feature_matrix/test_feature_matrix_wrappers.sh w/scripts/benchmarking/feature_matrix/test_feature_matrix_wrappers.sh
+index 94aeabee..5e609d6e 100755
+--- i/scripts/benchmarking/feature_matrix/test_feature_matrix_wrappers.sh
++++ w/scripts/benchmarking/feature_matrix/test_feature_matrix_wrappers.sh
+@@ -141,6 +141,13 @@
+ #   130. a SIGTERM that the QA command itself sends to the wrapper's PID as it starts is
+ #        processed once the PID is known: the run is killed after the grace period, one page,
+ #        the wrapper dies of SIGTERM, no process is left (#824, the launch window)
++#   132. run_arm.sh --rerun on a mixed-case stack passes `-p archi-<lowercase stack>` to
++#        compose, also with COMPOSE_PROJECT_NAME exported (#903)
++#   133. reseed_arm.sh passes the same `-p` in both of its compose calls (#903)
++#   134. a stack name with a character outside [A-Za-z0-9_-] is refused by run_arm.sh (both
++#        forms) and reseed_arm.sh before any docker or archi call (#903)
++#   135. fm_stack_project prints the lowercase of archi-<stack>, and in an assignment its
++#        refusal stops the caller (#903)
+ # Run: bash scripts/benchmarking/feature_matrix/test_feature_matrix_wrappers.sh
+ set -euo pipefail
+ 
+@@ -425,7 +432,7 @@ then ok "archive records the run, recomputes scored counts, writes the pin"; els
+ # 7
+ : > "$T/docker.calls"
+ run bash "$HERE/run_arm.sh" 00 --rerun
+-if [ "$RC" = 0 ] && grep -q "compose -f $S/compose.yaml up --no-deps -d benchmark" "$T/docker.calls" && ! grep -q -E "up.*(postgres|data-manager)" "$T/docker.calls"; then ok "rerun recreates only the benchmark service"; else notok "rerun recreates only the benchmark service (rc=$RC: $(cat "$T/stderr"))"; fi
++if [ "$RC" = 0 ] && grep -qx "compose -f $S/compose.yaml -p archi-fm-00 up --no-deps -d benchmark" "$T/docker.calls" && ! grep -q -E "up.*(postgres|data-manager)" "$T/docker.calls"; then ok "rerun recreates only the benchmark service"; else notok "rerun recreates only the benchmark service (rc=$RC: $(cat "$T/stderr"))"; fi
+ 
+ # 8
+ printf 'sha256:zzz\n' > "$T/fp"
+@@ -773,8 +780,9 @@ cp "$T/fp" "$FM_OUT/corpus-pin-r0"; printf 'sha256:other\n' > "$FM_OUT/category-
+ run bash "$HERE/run_arm.sh" --sweep "$SW/configs" --stack r0 --rerun
+ R1=$RC; grep -q "map pin" "$T/stderr" && R1M=1 || R1M=0; grep -q " up " "$T/docker.calls" && R1U=1 || R1U=0
+ printf 'sha256:map1\n' > "$FM_OUT/category-map-pin-r0"
+-run bash "$HERE/run_arm.sh" --sweep "$SW/configs" --stack r0 --rerun
+-if [ "$R1" = 2 ] && [ "$R1M" = 1 ] && [ "$R1U" = 0 ] && [ "$RC" = 0 ] && grep -q "compose -f $R0/compose.yaml up --no-deps -d benchmark" "$T/docker.calls"; then
++run env COMPOSE_PROJECT_NAME=archi-other bash "$HERE/run_arm.sh" --sweep "$SW/configs" --stack r0 --rerun
++if [ "$R1" = 2 ] && [ "$R1M" = 1 ] && [ "$R1U" = 0 ] && [ "$RC" = 0 ] && grep -qx "compose -f $R0/compose.yaml -p archi-r0 up --no-deps -d benchmark" "$T/docker.calls" \
++   && ! grep -q "archi-other" "$T/docker.calls"; then
+   ok "run_arm --sweep --rerun checks both pins and recreates only the benchmark container"; else notok "sweep rerun (r1=$R1/$R1M/$R1U rc=$RC: $(cat "$T/stderr"))"; fi
+ 
+ # 52: qa_arm --sweep runs one arm's prompt on a copy of the prepared workspace
+@@ -1733,5 +1741,51 @@ OUT="$(FM_CHILD_GRACE=10 "$(command -v bash)" -c 'source "$1"
+ if [ "$RC" = 0 ] && [ $((SECONDS - T0)) -lt 5 ] && [ "$OUT" = "sleep 30 stopped by SIGTERM" ]; then
+   ok "a lost cancel does not hold the wrapper for the grace period or misreport the command's fate"; else notok "lost watchdog cancel (rc=$RC after $((SECONDS - T0))s: $OUT $(cat "$T/stderr"))"; fi
+ 
++# 132-135 (#903): each direct compose call of a wrapper passes `-p archi-<lowercase stack>`,
++# the project that archi itself passes to compose (#897), so COMPOSE_PROJECT_NAME cannot
++# send the call to another project; a stack name outside [A-Za-z0-9_-] is refused before
++# any docker call. The checks use their own stack Fm-Mix (mixed case): the baseline
++# rendered config of check 9, stamped with the active lock, pinned to the live fingerprint.
++SM="$ARCHI_DIR/archi-Fm-Mix"; mkdir -p "$SM/configs"
++: > "$SM/compose.yaml"; cp "$T/rendered.before" "$SM/configs/config.yaml"
++sha256sum "$FM_OUT/campaign.lock" | cut -d' ' -f1 > "$SM/fm-lock.sha256"; cp "$T/fp" "$FM_OUT/corpus-pin-Fm-Mix"
++printf 'running\n' > "$T/state/postgres-Fm-Mix"; printf 'running\n' > "$T/state/data-manager-Fm-Mix"
++printf 'exited\n' > "$T/state/benchmarking-Fm-Mix"
++
++# 132: run_arm.sh --rerun on the mixed-case stack, with COMPOSE_PROJECT_NAME exported
++: > "$T/docker.calls"
++run env COMPOSE_PROJECT_NAME=archi-other bash "$HERE/run_arm.sh" 00 --rerun --stack Fm-Mix
++if [ "$RC" = 0 ] && [ "$(grep -c '^compose ' "$T/docker.calls")" = 1 ] \
++   && grep -qx "compose -f $SM/compose.yaml -p archi-fm-mix up --no-deps -d benchmark" "$T/docker.calls" \
++   && ! grep -q "archi-other" "$T/docker.calls"; then
++  ok "run_arm --rerun passes the lowercase archi project of a mixed-case stack, also with COMPOSE_PROJECT_NAME set"; else notok "run_arm --rerun compose project (rc=$RC: $(cat "$T/docker.calls" "$T/stderr"))"; fi
++
++# 133: reseed_arm.sh passes the same -p in both compose calls, with COMPOSE_PROJECT_NAME exported
++: > "$T/docker.calls"
++run env COMPOSE_PROJECT_NAME=archi-other bash "$HERE/reseed_arm.sh" 01 "$T/arms/01-rerank-off.yaml" --stack Fm-Mix
++if [ "$RC" = 0 ] && [ "$(grep -c '^compose ' "$T/docker.calls")" = 2 ] \
++   && grep -qx "compose -f $SM/compose.yaml -p archi-fm-mix up --force-recreate config-seed" "$T/docker.calls" \
++   && grep -qx "compose -f $SM/compose.yaml -p archi-fm-mix up --no-deps -d benchmark" "$T/docker.calls" \
++   && ! grep -q "archi-other" "$T/docker.calls"; then
++  ok "reseed_arm passes the archi project in both compose calls, also with COMPOSE_PROJECT_NAME set"; else notok "reseed_arm compose project (rc=$RC: $(cat "$T/docker.calls" "$T/stderr"))"; fi
++
++# 134: a stack name outside [A-Za-z0-9_-] is refused before any docker or archi call
++: > "$T/docker.calls"; : > "$T/archi.calls"
++run env RAGAS_ENV_FILE="$T/judge.env" bash "$HERE/run_arm.sh" 00 "$T/arms/00-baseline.yaml" --stack fm.01
++R1=$RC; grep -q "bad stack name 'fm.01'" "$T/stderr" && R1M=1 || R1M=0
++run bash "$HERE/run_arm.sh" 00 --rerun --stack fm/01
++R2=$RC; grep -q "bad stack name 'fm/01'" "$T/stderr" && R2M=1 || R2M=0
++run bash "$HERE/reseed_arm.sh" 01 "$T/arms/01-rerank-off.yaml" --stack 'Fm Mix'
++if [ "$R1" = 2 ] && [ "$R1M" = 1 ] && [ "$R2" = 2 ] && [ "$R2M" = 1 ] && [ "$RC" = 2 ] && grep -q "bad stack name 'Fm Mix'" "$T/stderr" \
++   && [ ! -s "$T/docker.calls" ] && [ ! -s "$T/archi.calls" ]; then
++  ok "a stack name outside [A-Za-z0-9_-] is refused before any docker or archi call"; else notok "bad stack name (r1=$R1/$R1M r2=$R2/$R2M rc=$RC: $(cat "$T/docker.calls" "$T/archi.calls" "$T/stderr"))"; fi
++
++# 135: fm_stack_project prints the lowercase of archi-<stack>; in an assignment its refusal
++# stops the caller (set -e), so a wrapper never reaches compose with an empty -p
++OUT="$("$(command -v bash)" -c 'source "$1"; fm_stack_project Fm-Mix_01' _ "$HERE/lib.sh" 2>"$T/stderr")" && RC=0 || RC=$?
++OUT2="$("$(command -v bash)" -c 'source "$1"; P="$(fm_stack_project fm.01)"; echo "not stopped: $P"' _ "$HERE/lib.sh" 2>"$T/stderr2")" && RC2=0 || RC2=$?
++if [ "$RC" = 0 ] && [ "$OUT" = archi-fm-mix_01 ] && [ "$RC2" = 2 ] && [ -z "$OUT2" ] && grep -q "bad stack name 'fm.01'" "$T/stderr2"; then
++  ok "fm_stack_project lowercases archi-<stack> and its refusal stops an assignment"; else notok "fm_stack_project (rc=$RC out=$OUT rc2=$RC2 out2=$OUT2: $(cat "$T/stderr" "$T/stderr2"))"; fi
++
+ printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
+ [ "$FAIL" = 0 ]
+diff --git i/tests/unit/test_rebuild_benchmark_compose_project.py w/tests/unit/test_rebuild_benchmark_compose_project.py
+new file mode 100644
+index 00000000..ebc6e9c9
+--- /dev/null
++++ w/tests/unit/test_rebuild_benchmark_compose_project.py
+@@ -0,0 +1,97 @@
++"""scripts/benchmarking/rebuild_benchmark.sh: its compose calls name archi's project.
++
++rebuild_benchmark.sh rebuilds and restarts the benchmark service of the deployment
++``~/.archi/archi-<name>`` with two direct compose calls. archi passes ``-p <project>``
++to compose (issue #897), where ``<project>`` is the name that compose derives from the
++directory ``archi-<name>``. Without the same ``-p`` here, ``COMPOSE_PROJECT_NAME`` in
++the shell sends these two calls to another project than the one that archi made
++(issue #903).
++
++The test runs the script with ``--skip-sync --no-follow`` (no rsync, no log tail), a
++temporary ``HOME`` that holds ``.archi/archi-<name>/compose.yaml``, and a stub
++``docker`` on ``PATH`` that records its arguments.
++"""
++
++import subprocess
++from pathlib import Path
++
++import pytest
++
++REPO = Path(__file__).resolve().parents[2]
++REBUILD = REPO / "scripts" / "benchmarking" / "rebuild_benchmark.sh"
++
++STUB_DOCKER = """\
++#!/bin/sh
++printf '%s\\n' "$*" >> "$STUB_CALLS"
++"""
++
++
++def _rebuild(
++    tmp_path: Path, name: str | None, **env
++) -> tuple[subprocess.CompletedProcess, list[str]]:
++    """Run rebuild_benchmark.sh with a stub docker; return the result and its calls.
++
++    ``name=None`` runs the script without ``-n`` (its default deployment). The
++    deployment directory and its compose file exist for each name, so the script
++    gets past its compose-file check.
++    """
++    home = tmp_path / "home"
++    deploy_dir = home / ".archi" / f"archi-{name or 'bench-dryrun'}"
++    deploy_dir.mkdir(parents=True)
++    (deploy_dir / "compose.yaml").write_text("services: {}\n")
++    bin_dir = tmp_path / "bin"
++    bin_dir.mkdir()
++    docker = bin_dir / "docker"
++    docker.write_text(STUB_DOCKER)
++    docker.chmod(0o755)
++    calls = tmp_path / "docker.calls"
++    run_env = {
++        "PATH": f"{bin_dir}:/usr/bin:/bin",
++        "HOME": str(home),
++        "STUB_CALLS": str(calls),
++    }
++    run_env.update(env)
++    args = ["bash", str(REBUILD), "--skip-sync", "--no-follow"]
++    if name is not None:
++        args += ["-n", name]
++    result = subprocess.run(
++        args, capture_output=True, text=True, env=run_env, check=False
++    )
++    lines = calls.read_text().splitlines() if calls.exists() else []
++    return result, lines
++
++
++@pytest.mark.parametrize(
++    ("name", "project"),
++    [(None, "archi-bench-dryrun"), ("Claw", "archi-claw"), ("a_B-9", "archi-a_b-9")],
++)
++def test_both_compose_calls_name_the_project_of_archi(tmp_path, name, project):
++    result, calls = _rebuild(tmp_path, name)
++
++    assert result.returncode == 0, result.stderr
++    deployment = name or "bench-dryrun"
++    compose_file = tmp_path / "home" / ".archi" / f"archi-{deployment}" / "compose.yaml"
++    assert calls == [
++        f"stop benchmarking-{deployment}",
++        f"compose -f {compose_file} -p {project} build --no-cache benchmark",
++        f"compose -f {compose_file} -p {project} up -d benchmark",
++    ]
++
++
++def test_compose_project_name_in_the_shell_changes_nothing(tmp_path):
++    result, calls = _rebuild(tmp_path, "dev", COMPOSE_PROJECT_NAME="archi-other")
++
++    assert result.returncode == 0, result.stderr
++    compose_calls = [call for call in calls if call.startswith("compose ")]
++    assert len(compose_calls) == 2, calls
++    assert all(" -p archi-dev " in call for call in compose_calls), calls
++    assert not any("archi-other" in call for call in calls), calls
++
++
++@pytest.mark.parametrize("name", ["a.b", "a b", "a/b", "\u00c4"])
++def test_a_name_outside_the_rule_is_refused_before_any_docker_call(tmp_path, name):
++    result, calls = _rebuild(tmp_path, name)
++
++    assert result.returncode == 2, (result.returncode, result.stderr)
++    assert "is not a valid deployment name" in result.stderr
++    assert calls == []
