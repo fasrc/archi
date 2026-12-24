@@ -1,0 +1,116 @@
+diff --git i/docs/docs/cli_reference.md w/docs/docs/cli_reference.md
+index 9bfd0ff2..0988e915 100644
+--- i/docs/docs/cli_reference.md
++++ w/docs/docs/cli_reference.md
+@@ -116,7 +116,7 @@ archi delete -n my-archi --rmi
+ 
+ **Deployment names:** a `--name` value must not be empty and must not start or end with whitespace. `archi create`, `archi delete`, `archi restart`, `archi evaluate` and `archi sources build` refuse such a name before they do any work, so that `--name "alpha "` can never select the deployment `alpha`. An older `archi create` can have made a deployment directory with such a name. `archi delete --list` shows that name in quotes, for example `'alpha '`, and `archi delete --name` refuses it. Do not run `docker compose` or `podman compose` in that directory: compose removes the whitespace from the project name, so in the directory `archi-alpha ` it acts on the project `archi-alpha`, which is the deployment `alpha`. To remove the legacy deployment, list each container of that project with the directory that compose made it from: `docker ps -a --filter label=com.docker.compose.project=archi-alpha --format '{{.Names}} {{printf "%q" (.Label "com.docker.compose.project.working_dir")}}'` (`podman ps -a` takes the same options). A `docker ps` filter on the directory label does not find a directory whose name ends with whitespace. Remove with `docker rm -f` (or `podman rm -f`) only the containers whose quoted directory shows the whitespace, then delete the directory.
+ 
+-**Compose project names:** compose names a project after the directory of its compose file. It changes the name to lowercase and removes each character that is not `a-z`, `0-9`, `-` or `_`. So `archi-Alpha`, `archi-alpha.` and `archi-alpha` are all the project `archi-alpha`, and a compose command in one of these directories acts on the containers of the others. archi passes this project name to each compose command that it runs, with `-p`. So `COMPOSE_PROJECT_NAME` (in the shell or in the `.env` file of the deployment), a `name:` key in `compose.yaml` and a symlink in place of the deployment directory do not change the project of an archi command. An older archi did not pass `-p`. If one of these was in effect when an older archi made a deployment, the containers of that deployment are in another project. With Docker Compose, `compose down` does not find these containers, because they are not in the project of the deployment. podman-compose 1.4.0 stops and removes containers by name: its `compose down` also removes each container that has a fixed `container_name` in `compose.yaml` (each archi service except `grader` and `mattermost`), but no other container of the other project. So `archi delete`, `archi create --force` (also with `--dry`) and `archi evaluate --force` first list the containers that compose made from the deployment directory: `docker ps -a --filter label=com.docker.compose.project.working_dir=<directory> --format '{{.Names}} {{.Label "com.docker.compose.project"}}'` (`podman ps -a` with `--podman`). `<directory>` is the absolute path of the deployment directory and, if it is different, its real path, because podman-compose resolves symlinks. If a container in the list is in another project, the command refuses: it stops and removes nothing, and it prints each such container with its project and the listing command. The message masks each secret value of the deployment, as each archi message does; if a name shows `[REDACTED]`, run the listing command to see it. If the container engine does not answer, the command logs a warning and continues as before. Before you run the command again, make sure that each container in the list belongs to this deployment: a container of another deployment that uses the same directory can also show in the list. Remove only the containers of this deployment with `docker rm -f <name>` (or `podman rm -f <name>`). `archi create`, `archi delete`, `archi restart` and `archi evaluate` refuse a `--name` when another directory directly in `ARCHI_DIR` gives the same project name, and the message names each directory. A second name of the same directory, for example `archi-Alpha` for `archi-alpha` on a case-insensitive file system, is not another directory. This includes a legacy directory such as `archi-alpha `: while it exists, `archi delete --name alpha` refuses. A `--name` value must also not hold `/` or a NUL character, so that a name such as `alpha/.` can not select the directory of another name. Before you run the command again, decide which directory to keep. Remove the other directory and its containers with the steps above: list the containers of the project with their directory, and remove only the containers that show the directory that you remove.
++**Compose project names:** compose names a project after the directory of its compose file. It changes the name to lowercase and removes each character that is not `a-z`, `0-9`, `-` or `_`. So `archi-Alpha`, `archi-alpha.` and `archi-alpha` are all the project `archi-alpha`, and a compose command in one of these directories acts on the containers of the others. archi passes this project name to each compose command that it runs, with `-p`. So `COMPOSE_PROJECT_NAME` (in the shell or in the `.env` file of the deployment), a `name:` key in `compose.yaml` and a symlink in place of the deployment directory do not change the project of an archi command. An older archi did not pass `-p`. If one of these was in effect when an older archi made a deployment, the containers of that deployment are in another project. With Docker Compose, `compose down` does not find these containers, because they are not in the project of the deployment. podman-compose 1.4.0 stops and removes containers by name: its `compose down` also removes each container that has a fixed `container_name` in `compose.yaml` (each archi service except `grader` and `mattermost`), but no other container of the other project. So `archi delete`, `archi create --force` (also with `--dry`) and `archi evaluate --force` first list the containers that compose made from the deployment directory: `docker ps -a --filter label=com.docker.compose.project.working_dir=<directory> --format '{{.Names}} {{.Label "com.docker.compose.project"}}'` (`podman ps -a` with `--podman`). `<directory>` is the absolute path of the deployment directory and, if it is different, its real path, because podman-compose resolves symlinks. If a container in the list is in another project, the command refuses: it stops and removes nothing, and it prints each such container with its project and the listing command. The message masks each secret value of the deployment, as each archi message does; if a name shows `[REDACTED]`, run the listing command to see it. If the lookup fails (for example, the engine is not installed or its daemon is not running), the command logs a warning and continues as before. The lookup has no time limit: if the engine accepts the connection but does not answer, the command waits until the engine answers or you stop it. Before you run the command again, make sure that each container in the list belongs to this deployment: a container of another deployment that uses the same directory can also show in the list. Remove only the containers of this deployment with `docker rm -f <name>` (or `podman rm -f <name>`). `archi create`, `archi delete`, `archi restart` and `archi evaluate` refuse a `--name` when another directory directly in `ARCHI_DIR` gives the same project name, and the message names each directory. A second name of the same directory, for example `archi-Alpha` for `archi-alpha` on a case-insensitive file system, is not another directory. This includes a legacy directory such as `archi-alpha `: while it exists, `archi delete --name alpha` refuses. A `--name` value must also not hold `/` or a NUL character, so that a name such as `alpha/.` can not select the directory of another name. Before you run the command again, decide which directory to keep. Remove the other directory and its containers with the steps above: list the containers of the project with their directory, and remove only the containers that show the directory that you remove.
+ 
+ ---
+ 
+diff --git i/tests/unit/test_deployment_manager_foreign_project.py w/tests/unit/test_deployment_manager_foreign_project.py
+index d0d3a71b..7123c4d9 100644
+--- i/tests/unit/test_deployment_manager_foreign_project.py
++++ w/tests/unit/test_deployment_manager_foreign_project.py
+@@ -13,6 +13,7 @@ they stop or remove anything, if one of them is in another project.
+ no records in a CLI test. The CLI tests read `result.output`.
+ """
+ 
++import itertools
+ import logging
+ import os
+ import shlex
+@@ -24,6 +25,7 @@ from click.testing import CliRunner
+ from src.cli import cli_main
+ from src.cli.managers import deployment_manager as dm_module
+ from src.cli.managers.deployment_manager import DeploymentError, DeploymentManager
++from src.cli.managers.volume_manager import VolumeManager
+ from src.cli.utils.command_runner import CommandRunner
+ from src.cli.utils.helpers import handle_existing_deployment
+ from tests.unit.test_cli_create_dev_smoke import (
+@@ -215,6 +217,35 @@ def test_a_failed_lookup_of_one_path_does_not_hide_the_other(
+     ]
+ 
+ 
++def test_a_raised_lookup_of_one_path_does_not_hide_the_other(
++    tmp_path, archi_dir, runner, monkeypatch, caplog
++):
++    # The test above makes the first lookup exit non-zero; here it raises.
++    target = _deployment(tmp_path.resolve() / "elsewhere" / "archi-real")
++    link = archi_dir / "archi-alpha"
++    link.symlink_to(target, target_is_directory=True)
++    runner["ps"][str(target)] = FOREIGN
++
++    def _run_streaming(command, cwd=None, *, redact=(), raw_stdout=False):
++        runner["calls"].append(command)
++        directory = shlex.split(command)[4].split("=", 2)[2]
++        if directory == str(link):
++            raise OSError("engine socket closed")
++        return runner["ps"].get(directory, ""), "", 0
++
++    monkeypatch.setattr(CommandRunner, "run_streaming", staticmethod(_run_streaming))
++    caplog.set_level(logging.DEBUG, logger=dm_module.__name__)
++
++    found = DeploymentManager(True).foreign_project_containers(link)
++
++    assert found == [("old-chatbot", "nr-override")]
++    assert len(runner["calls"]) == 2, runner["calls"]
++    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
++    assert warnings == [
++        f"Could not list the containers of {link}: engine socket closed"
++    ]
++
++
+ def test_the_project_is_the_normalized_directory_name(archi_dir, runner):
+     # Compose normalizes the directory name archi-Alpha to the project
+     # archi-alpha, so these containers belong to the deployment.
+@@ -245,6 +276,46 @@ def test_delete_refuses_a_container_of_another_project(
+     assert (directory / "compose.yaml").exists()
+ 
+ 
++@TOOLS
++@pytest.mark.parametrize(
++    ("remove_images", "remove_volumes", "remove_files"),
++    list(itertools.product([False, True], repeat=3)),
++)
++def test_delete_refuses_with_each_combination_of_flags(
++    archi_dir,
++    runner,
++    monkeypatch,
++    use_podman,
++    tool,
++    remove_images,
++    remove_volumes,
++    remove_files,
++):
++    # --keep-files and --rmv refuse too: nothing is stopped or removed.
++    directory = _deployment(archi_dir / "archi-alpha")
++    runner["ps"][str(directory)] = FOREIGN
++    volumes = []
++    monkeypatch.setattr(
++        VolumeManager,
++        "remove_deployment_volumes",
++        lambda self, *args, **kwargs: volumes.append(args),
++    )
++
++    with pytest.raises(DeploymentError) as error:
++        DeploymentManager(use_podman).delete_deployment(
++            "alpha",
++            remove_images=remove_images,
++            remove_volumes=remove_volumes,
++            remove_files=remove_files,
++        )
++
++    assert error.value.exit_code == 1
++    _assert_refusal(str(error.value), directory, tool)
++    assert runner["calls"] == [lookup_command(tool, directory)]
++    assert volumes == []
++    assert (directory / "marker.txt").exists()
++
++
+ @TOOLS
+ def test_a_secret_value_in_the_project_does_not_refuse_the_deployment(
+     archi_dir, runner, use_podman, tool

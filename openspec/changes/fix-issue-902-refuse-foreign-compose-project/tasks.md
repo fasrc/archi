@@ -137,6 +137,33 @@
          -q '.closingIssuesReferences[].number'` prints `902`. If it does not, fix the body
          with `gh pr edit` and check again.
 
+## 3. Close the post-PR verification findings (ultracode wrap-up, 2026-12-24)
+
+- [ ] 3.1 Close the post-PR findings O1, O2 and R1 in ONE commit, then push. Call `<C>` =
+      `openspec/changes/fix-issue-902-refuse-foreign-compose-project/patches/C-post-pr-findings.diff`.
+      Check its SHA-256 sum against "Measured". `<FILES>` is the list of task 1.1.
+      1. `git apply --check -p1 <C>`, then `git apply -p1 <C>`. The patch changes no `src/`
+         file. It adds 2 tests to `tests/unit/test_deployment_manager_foreign_project.py`:
+         O1 `test_delete_refuses_with_each_combination_of_flags` (16 items: `--keep-files`
+         and `--rmv` also refuse, with no `down`, no volume removal, the directory in place)
+         and O2 `test_a_raised_lookup_of_one_path_does_not_hide_the_other` (1 item: a lookup
+         that raises does not stop the real-path lookup). It also corrects one sentence of the
+         "Compose project names" note in `docs/docs/cli_reference.md` (R1: an engine that
+         accepts the connection but does not answer makes the command wait; it does not
+         warn). The code is already correct, so the new tests pass at once; they kill the
+         mutants M23-M25 in "Measured".
+      2. Run `<FILES>`: `112 passed`. Run the 31 related files (the command of task 1.1 step
+         2): `892 passed, 1 skipped` on the host. It must show `0 failed`; if only the skipped
+         count differs in the loop image, go on and write the total in the commit body.
+      3. Tick this box, `git add tests/unit/test_deployment_manager_foreign_project.py
+         docs/docs/cli_reference.md` and this `tasks.md`, and commit through the hook.
+         Message first line:
+         `test(cli): pin the refusal for each delete flag and a raised lookup (#902)`. Put the
+         two totals in the commit body.
+      4. `git status --porcelain` must print nothing. Then push:
+         `git push origin fix/issue-902-refuse-foreign-compose-project`. Do NOT edit the PR
+         body or title; the wrap-up updates them.
+
 ## Measured (Loop 1, 2026-12-24, `origin/dev` `2c1c9787`)
 
 SHA-256 sums of the patches:
@@ -157,3 +184,18 @@ no `docker` and no `podman` on `PATH`. The full unit suite (`python -m pytest te
 `diff-cover coverage.xml --compare-branch=origin/dev` gave 100 % (54 lines: `cli_main.py`,
 `deployment_manager.py`, `helpers.py`). The red and green runs made no new docker or podman
 volume.
+
+
+Patch C (ultracode wrap-up, 2026-12-24, on the PR head `3aa793b4`):
+
+```
+b314210a92aa23264e04e07912f739e0468a595314750df612a405926b4d2bb2  C-post-pr-findings.diff
+```
+
+On `git worktree add --detach <dir> 3aa793b4` with C applied: `<FILES>` gave `112 passed`
+(95 + 17), the 31 related files gave `892 passed, 1 skipped`, and `black --check` and
+`isort --check-only` were clean on the test file. Mutants of `deployment_manager.py`, each on
+`<FILES>`: M23 `if foreign and remove_files:` gave `8 failed, 104 passed`; M24
+`if foreign and (remove_images or remove_files):` gave `4 failed, 108 passed`; M25 the
+exception branch of the lookup `continue` -> `return found` gave `1 failed, 111 passed`.
+Without C, M23-M25 each gave `95 passed` (post-PR verification).
