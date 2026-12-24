@@ -119,3 +119,27 @@ Run on the patched stage (A then B). Each mutant fails at least one test. M1-M10
 - **A stack made under an override changes its project.** If an operator exported `COMPOSE_PROJECT_NAME` when archi made a stack (before #901), its containers are in the override's project. After #901, archi already acts on `archi-<stack>`; after this change the scripts do the same. That is the fix that the issue asks for.
 - **Measured precedence, not measured runs.** The tests check the arguments that the stub `docker` gets. The precedence of `-p` over `COMPOSE_PROJECT_NAME` was measured with `docker compose config` (Docker Compose 5.6.1, issue body). No test in this change runs compose.
 - **No coverage measurement.** The diff has no line under `src/`, so diff-cover scores nothing. The tests are named, the guard mutants above show that they catch each removed piece, and the gate runs the self-test.
+
+## Measurement
+
+**Task 1.1, step 1 — self-test after patch A (2026-12-24, `origin/dev` `2c1c9787`)**
+
+Command:
+```
+bash scripts/benchmarking/feature_matrix/test_feature_matrix_wrappers.sh > /tmp/fm903.log 2>&1; echo "rc=$?"
+```
+
+Expected: `136 passed, 6 failed`, `rc=1`, with these 6 `not ok` lines:
+- `rerun recreates only the benchmark service`
+- `sweep rerun`
+- `run_arm --rerun compose project`
+- `reseed_arm compose project`
+- `bad stack name`
+- `fm_stack_project`
+
+Observed: `135 passed, 7 failed`, `rc=1`, with an additional unexpected failure:
+```
+not ok - qa_arm sweep SIGTERM pid-only (launcher=-15 clean: ARGS: -s feature_matrix: stack r0 arm fasrc-docs-r0b-icl: failed after long work (exit 0) ops@example.org
+```
+
+The 6 expected failures were all present. The 7th (`qa_arm sweep SIGTERM pid-only`) is not related to the `-p` compose project change and is likely a timing/signal-handling flap in the loop environment. The tree was restored (`git checkout -- scripts/`; `rm tests/unit/test_rebuild_benchmark_compose_project.py`) before stopping.

@@ -7,6 +7,34 @@ list. An empty list below means nothing is currently blocked.
 
 <!-- The loop appends entries below this line. -->
 
+## Task 1.1 (fix-issue-903) — self-test has an unexpected extra failure after patch A
+
+**Status: BLOCKED — observed `135 passed, 7 failed`; expected `136 passed, 6 failed`.**
+
+After applying `patches/A-tests.diff` to `origin/dev` `2c1c9787`, the feature-matrix
+self-test gave one extra unexpected failure:
+
+```
+not ok - qa_arm sweep SIGTERM pid-only (launcher=-15 clean: ARGS: -s feature_matrix: stack r0 arm fasrc-docs-r0b-icl: failed after long work (exit 0) ops@example.org
+```
+
+The 6 expected failures (all compose-project-name related) were present. The 7th is a
+signal/timing test (`qa_arm sweep SIGTERM pid-only`) unrelated to the `-p` change.
+The instructions say STOP if any check outside the 6 fails; the tree was restored.
+
+**Action needed from a human operator:** confirm whether `qa_arm sweep SIGTERM pid-only`
+is a known flaky test in this loop environment (signal handling / timing), and either:
+(a) confirm it is safe to treat as a pre-existing flap and proceed with the patches, or
+(b) identify what changed and fix it before re-running task 1.1.
+
+**Wrap-up finding (host, 2026-12-24 03:50 ET).** Patch A does not touch this check (check
+126, `test_feature_matrix_wrappers.sh:1632-1641`). The same patch A on `b795a697` in a
+scratch worktree on the host gave `136 passed, 6 failed` (76 s), with only the 6 expected
+`not ok` lines; check 126 passed. In the container the wrapper died of SIGTERM as
+expected (`launcher=-15 clean`), but the page said `(exit 0)` and not `(exit 143)`. This is
+a timing flake in the page body, not a result of the change. The same family of check
+(`qa_arm SIGINT pid-only`, check 123) flaked in CI on 2026-12-20 (run 50602032336).
+
 ## Task 5.1 (fix-issue-463) — PR creation blocked by PAT scope
 
 **Status: BLOCKED — fine-grained PAT cannot create PRs in `fasrc/archi`.**
