@@ -1,4 +1,6 @@
+import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -18,9 +20,9 @@ logger = get_logger(__name__)
 # its real path.
 PROJECT_LABEL = "com.docker.compose.project"
 WORKING_DIR_LABEL = "com.docker.compose.project.working_dir"
-# Each line of the lookup: the name, the project, then the working directory.
-# The directory is last because it can hold spaces (issue #907).
-CONTAINER_LOOKUP_FORMAT = '{{.Names}} {{.Label "%s"}} {{.Label "%s"}}' % (
+# Each line of the lookup: the name, then the project and directory as JSON
+# strings (issue #907, post-PR F2: JSON encoding keeps CR/LF inside the field).
+CONTAINER_LOOKUP_FORMAT = '{{.Names}} {{json (.Label "%s")}} {{json (.Label "%s")}}' % (
     PROJECT_LABEL,
     WORKING_DIR_LABEL,
 )
@@ -59,27 +61,45 @@ def parse_container_line(line: str) -> tuple[str, str, str] | None:
     """Return ``(name, project, directory)`` of one lookup line, or ``None``.
 
     The name ends at the first space: a container name has no space. The
-    directory starts at the next " /": compose writes an absolute directory,
-    and the directory can hold spaces. The text between is the project, which
-    can be empty or hold a space (podman-compose 1.4.0 keeps a ``-p`` value
-    as given). The line is not stripped, so a directory keeps a trailing
-    space (a legacy directory such as ``archi-alpha ``). A line with no name
-    or with no absolute directory gives ``None`` (issue #907).
+    project and directory follow as JSON strings (issue #907, post-PR F2:
+    ``{{json (...)}}`` keeps CR/LF inside the quoted field). The directory
+    must start with ``/``. A line that does not parse, or whose directory is
+    not absolute, gives ``None``.
     """
     name, _, rest = line.partition(" ")
-    project, slash, tail = rest.partition(" /")
-    if not name or not slash:
+    if not name:
         return None
-    return name, project, "/" + tail
+    decoder = json.JSONDecoder()
+    try:
+        project, end = decoder.raw_decode(rest)
+        if not isinstance(project, str):
+            return None
+        if end >= len(rest) or rest[end] != " ":
+            return None
+        directory, end2 = decoder.raw_decode(rest, end + 1)
+        if not isinstance(directory, str):
+            return None
+        if end2 != len(rest):
+            return None
+    except json.JSONDecodeError:
+        return None
+    if not directory.startswith("/"):
+        return None
+    return name, project, directory
 
 
 def label_text(path: str) -> str:
     """Return ``path`` as a container engine stores it in a label.
 
-    Docker 29.9.2 stores and prints each byte of a path that is not UTF-8 as
-    U+FFFD, in a label and in a ``ps`` filter value alike (issue #907).
+    Docker 29.9.2 writes one U+FFFD for EACH byte of a path that is not
+    UTF-8 (post-PR F1: ``decode("utf-8", "replace")`` gives one U+FFFD for
+    a truncated multi-byte sequence, not one per byte).
     """
-    return os.fsencode(path).decode("utf-8", "replace")
+    return re.sub(
+        "[\udc80-\udcff]",
+        "�",
+        os.fsencode(path).decode("utf-8", "surrogateescape"),
+    )
 
 
 def is_same_directory(
@@ -100,7 +120,7 @@ def is_same_directory(
         return True
     try:
         return os.path.realpath(label_directory) == real_path
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return False
 
 

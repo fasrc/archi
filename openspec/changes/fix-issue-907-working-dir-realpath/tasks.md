@@ -169,7 +169,7 @@ change, and this `tasks.md`.
   crashes. The spec says that a label on which `os.path.realpath` raises MUST NOT stop
   the lookup.
 
-- [ ] 3.1 Red then green for F1-F3, in ONE commit, then push.
+- [x] 3.1 Red then green for F1-F3, in ONE commit, then push.
       1. Red, in `tests/unit/test_deployment_manager_foreign_project.py` only:
          a. Set `FORMAT` to
             `'{{.Names}} {{json (.Label "com.docker.compose.project")}} {{json (.Label "com.docker.compose.project.working_dir")}}'`.

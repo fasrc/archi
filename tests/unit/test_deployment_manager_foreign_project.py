@@ -22,8 +22,10 @@ no records in a CLI test. The CLI tests read `result.output`.
 """
 
 import itertools
+import json
 import logging
 import os
+import re
 import shlex
 
 import click
@@ -45,8 +47,8 @@ from tests.unit.test_cli_create_dev_smoke import (
 PROJECT_LABEL = "com.docker.compose.project"
 WORKING_DIR_LABEL = "com.docker.compose.project.working_dir"
 FORMAT = (
-    '{{.Names}} {{.Label "com.docker.compose.project"}} '
-    '{{.Label "com.docker.compose.project.working_dir"}}'
+    '{{.Names}} {{json (.Label "com.docker.compose.project")}} '
+    '{{json (.Label "com.docker.compose.project.working_dir")}}'
 )
 SECRET = "s3cr3t-value-0123"
 FOREIGN = "old-chatbot nr-override\n"
@@ -72,8 +74,12 @@ def lookup_commands(tool, directory):
 
 
 def engine_text(path):
-    """``path`` as Docker 29.9.2 stores it: each byte that is not UTF-8 is U+FFFD."""
-    return os.fsencode(path).decode("utf-8", "replace")
+    """``path`` as Docker 29.9.2 stores it: one U+FFFD for each byte that is not UTF-8."""
+    return re.sub(
+        "[\udc80-\udcff]",
+        "�",
+        os.fsencode(path).decode("utf-8", "surrogateescape"),
+    )
 
 
 def ps_output(command, containers):
@@ -101,10 +107,19 @@ def ps_output(command, containers):
             name, _, project = line.partition(" ")
             lines.append(
                 format_.replace("{{.Names}}", name)
+                .replace(
+                    '{{json (.Label "%s")}}' % PROJECT_LABEL,
+                    json.dumps(project, ensure_ascii=False),
+                )
+                .replace(
+                    '{{json (.Label "%s")}}' % WORKING_DIR_LABEL,
+                    json.dumps(directory, ensure_ascii=False),
+                )
                 .replace('{{.Label "%s"}}' % WORKING_DIR_LABEL, directory)
                 .replace('{{.Label "%s"}}' % PROJECT_LABEL, project)
             )
-    return "".join(f"{line}\n" for line in lines)
+    output = "".join(f"{line}\n" for line in lines)
+    return output.replace("\r\n", "\n").replace("\r", "\n")
 
 
 def _deployment(directory):
@@ -189,24 +204,24 @@ def test_the_lookup_is_one_ps_command_for_each_compose_container(
     ("line", "fields"),
     [
         (
-            "old-chatbot nr-override /srv/archi-alpha",
+            'old-chatbot "nr-override" "/srv/archi-alpha"',
             ("old-chatbot", "nr-override", "/srv/archi-alpha"),
         ),
         (
-            "old-chatbot nr-override /srv/my archi/archi-alpha",
+            'old-chatbot "nr-override" "/srv/my archi/archi-alpha"',
             ("old-chatbot", "nr-override", "/srv/my archi/archi-alpha"),
         ),
         (
-            "old-chatbot nr-override /srv/archi-alpha ",
+            'old-chatbot "nr-override" "/srv/archi-alpha "',
             ("old-chatbot", "nr-override", "/srv/archi-alpha "),
         ),
-        ("unlabeled  /srv/archi-alpha", ("unlabeled", "", "/srv/archi-alpha")),
-        ("old-chatbot nr-override ", None),
-        ("old-chatbot nr-override archi-alpha", None),
-        ("x a b /srv/archi-alpha", ("x", "a b", "/srv/archi-alpha")),
-        ("old-chatbot nr-override", None),
+        ('unlabeled "" "/srv/archi-alpha"', ("unlabeled", "", "/srv/archi-alpha")),
+        ('old-chatbot "nr-override" ""', None),
+        ('old-chatbot "nr-override" "archi-alpha"', None),
+        ('x "a b" "/srv/archi-alpha"', ("x", "a b", "/srv/archi-alpha")),
+        ('old-chatbot "nr-override"', None),
         ("", None),
-        (" nr-override /srv/archi-alpha", None),
+        (' "nr-override" "/srv/archi-alpha"', None),
     ],
     ids=[
         "plain",
@@ -785,3 +800,100 @@ def test_delete_command_prints_the_refusal(archi_home, runner):
     _assert_refusal(result.output, directory, "docker")
     assert runner["calls"] == lookup_commands("docker", directory)
     assert (directory / "marker.txt").exists()
+
+
+def test_f1_truncated_utf8_sequence_gives_one_replacement_per_byte(tmp_path, runner):
+    # Docker 29.9.2 writes one U+FFFD for EACH byte that is not UTF-8: the
+    # bytes x\xe2\x82 give two U+FFFD, not one for the truncated sequence.
+    # `decode("utf-8", "replace")` gives one U+FFFD for the truncated sequence;
+    # the surrogateescape approach gives one per byte (post-PR finding F1).
+    try:
+        directory = _deployment(tmp_path.resolve() / "x\udce2\udc82" / "archi-alpha")
+    except (OSError, UnicodeEncodeError):
+        pytest.skip("the file system refuses a name that is not UTF-8")
+    runner["ps"][engine_text(str(directory))] = FOREIGN
+
+    found = DeploymentManager().foreign_project_containers(directory)
+
+    assert found == [("old-chatbot", "nr-override")]
+    assert dm_module.label_text(str(directory)).count("�") == 2
+
+
+@pytest.mark.parametrize(
+    ("sep_char", "sep_id"),
+    [("\r", "cr"), ("\n", "lf")],
+    ids=["cr", "lf"],
+)
+def test_f2a_a_deployment_directory_with_cr_or_lf_is_found(
+    tmp_path, runner, sep_char, sep_id
+):
+    # JSON-encoding the directory field means a CR or LF in the path stays
+    # inside the quoted field (post-PR finding F2a).
+    try:
+        directory = _deployment(
+            tmp_path.resolve() / f"archi{sep_char}dir" / "archi-alpha"
+        )
+    except (OSError, UnicodeEncodeError):
+        pytest.skip("the file system refuses a name with a control character")
+    runner["ps"][str(directory)] = FOREIGN
+
+    found = DeploymentManager().foreign_project_containers(directory)
+
+    assert found == [("old-chatbot", "nr-override")]
+
+
+@pytest.mark.parametrize(
+    ("project", "pid"),
+    [("nr\nx", "lf-middle"), ("nr\rx", "cr-middle"), ("nr\n", "lf-end")],
+    ids=["lf-middle", "cr-middle", "lf-end"],
+)
+@TOOLS
+def test_f2a_a_project_with_cr_or_lf_is_found(
+    archi_dir, runner, project, pid, use_podman, tool
+):
+    # A CR or LF inside a project label stays inside the JSON-quoted field
+    # and does not split the line (post-PR finding F2a).
+    directory = _deployment(archi_dir / "archi-alpha")
+    runner["ps_result"] = (
+        f"old-chatbot {json.dumps(project)} {json.dumps(str(directory))}\n",
+        "",
+        0,
+    )
+
+    found = DeploymentManager(use_podman).foreign_project_containers(directory)
+
+    assert found == [("old-chatbot", project)]
+
+
+@pytest.mark.parametrize("sep", ["\n", "\r", "\r\n"], ids=["lf", "cr", "crlf"])
+def test_f2b_a_newline_or_cr_in_a_label_directory_adds_no_container(
+    archi_dir, runner, sep
+):
+    # JSON-encoding the directory field keeps a CR/LF inside the quoted value;
+    # a label of another directory cannot inject a ghost container (post-PR F2b).
+    directory = _deployment(archi_dir / "archi-alpha")
+    runner["ps"][f"/tmp/x{sep}ghost nr-ghost {directory}"] = "other-chatbot nr-other\n"
+
+    assert DeploymentManager().foreign_project_containers(directory) == []
+
+
+def test_f3_recursion_error_in_realpath_does_not_stop_the_lookup(
+    archi_dir, runner, monkeypatch
+):
+    # ~1100 symlinks cause os.path.realpath to raise RecursionError on Python
+    # 3.11; a label on which it raises must not stop the lookup (post-PR F3).
+    directory = _deployment(archi_dir / "archi-alpha")
+    runner["ps"]["/some/other/dir"] = "old-other nr-other\n"
+    runner["ps"][str(directory)] = FOREIGN
+    real_realpath = os.path.realpath
+
+    def _patched(path, **kwargs):
+        if path == "/some/other/dir":
+            raise RecursionError("maximum recursion depth exceeded")
+        return real_realpath(path, **kwargs)
+
+    monkeypatch.setattr(dm_module.os.path, "realpath", _patched)
+
+    found = DeploymentManager().foreign_project_containers(directory)
+
+    assert found == [("old-chatbot", "nr-override")]
