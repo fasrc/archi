@@ -150,7 +150,9 @@ def runner(monkeypatch):
     """
     state = {"calls": [], "ps": {}, "ps_result": None, "ps_error": None}
 
-    def _run_streaming(command, cwd=None, *, redact=(), raw_stdout=False):
+    def _run_streaming(
+        command, cwd=None, *, redact=(), raw_stdout=False, encoding=None
+    ):
         state["calls"].append(command)
         if " ps -a " in command:
             if state["ps_error"] is not None:

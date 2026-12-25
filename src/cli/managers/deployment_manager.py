@@ -111,7 +111,9 @@ def is_same_directory(
     if it is the absolute path or the real path as an engine stores it (the
     values that the #902 filters matched, also for a path that is not
     UTF-8), or if its own real path is ``real_path``: a symlink gives the
-    same directory another spelling (issue #907). A label that
+    same directory another spelling (issue #907). The label is UTF-8 text,
+    so its real path is taken from its UTF-8 bytes in the file system
+    encoding, whatever the locale (issue #910). A label that
     ``os.path.realpath`` refuses (for example one that holds a NUL) does not
     match, so that one odd container does not stop the lookup.
     """
@@ -119,7 +121,8 @@ def is_same_directory(
     if label_directory in exact:
         return True
     try:
-        return os.path.realpath(label_directory) == real_path
+        path = os.fsdecode(label_directory.encode("utf-8", "surrogateescape"))
+        return os.path.realpath(path) == real_path
     except (OSError, ValueError, RecursionError):
         return False
 
@@ -168,16 +171,26 @@ class DeploymentManager:
         self.secret_values = secret_values_to_mask(secret_values)
 
     def _run_streaming(
-        self, command: str, cwd: Path, *, raw_stdout: bool = False
+        self,
+        command: str,
+        cwd: Path,
+        *,
+        raw_stdout: bool = False,
+        encoding: str | None = None,
     ) -> Tuple[str, str, int]:
         """Run a compose command and return its output with secret values masked.
 
         With ``raw_stdout=True`` the returned stdout is not masked, for use as a
         command argument only (issue #872); never log it. The log lines and the
-        returned stderr are still masked.
+        returned stderr are still masked. ``encoding`` goes to
+        ``CommandRunner.run_streaming`` (issue #910).
         """
         stdout, stderr, exit_code = CommandRunner.run_streaming(
-            command, cwd=cwd, redact=self.secret_values, raw_stdout=raw_stdout
+            command,
+            cwd=cwd,
+            redact=self.secret_values,
+            raw_stdout=raw_stdout,
+            encoding=encoding,
         )
         return (
             stdout if raw_stdout else self._mask(stdout),
@@ -224,8 +237,10 @@ class DeploymentManager:
         tool = "podman" if self.use_podman else "docker"
         command = container_lookup_command(tool)
         try:
+            # UTF-8 whatever the locale: a byte that is not ASCII must not stop
+            # the read and hide the containers after it (issue #910).
             stdout, stderr, exit_code = self._run_streaming(
-                command, cwd=deployment_dir, raw_stdout=True
+                command, cwd=deployment_dir, raw_stdout=True, encoding="utf-8"
             )
         except Exception as e:
             logger.warning(

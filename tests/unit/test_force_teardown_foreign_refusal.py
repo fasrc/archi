@@ -83,7 +83,9 @@ def _flaky_engine(monkeypatch, failures, directory):
     """
     calls: List[str] = []
 
-    def _run_streaming(command, cwd=None, *, redact=(), raw_stdout=False):
+    def _run_streaming(
+        command, cwd=None, *, redact=(), raw_stdout=False, encoding=None
+    ):
         calls.append(command)
         if " ps -a " in command:
             if sum(" ps -a " in c for c in calls) <= failures:

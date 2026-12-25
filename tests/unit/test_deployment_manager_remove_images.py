@@ -46,7 +46,9 @@ def _patch_runner(
     """
     calls = []
 
-    def _run_streaming(command, cwd=None, *, redact=(), raw_stdout=False):
+    def _run_streaming(
+        command, cwd=None, *, redact=(), raw_stdout=False, encoding=None
+    ):
         calls.append({"command": command, "redact": redact, "raw_stdout": raw_stdout})
         if command.endswith(" images -q"):
             stdout, stderr, exit_code = images_stdout, "", 0
@@ -136,7 +138,9 @@ def test_an_exception_text_is_masked(deployment_dir, monkeypatch, caplog):
 def test_manager_raw_stdout_keeps_stderr_masked(deployment_dir, monkeypatch):
     seen = []
 
-    def _run_streaming(command, cwd=None, *, redact=(), raw_stdout=False):
+    def _run_streaming(
+        command, cwd=None, *, redact=(), raw_stdout=False, encoding=None
+    ):
         seen.append(raw_stdout)
         return f"out {SECRET}\n", f"err {SECRET}\n", 0
 
@@ -177,7 +181,9 @@ def _patch_compose(monkeypatch, *, images_exit_code=0, images_error=None):
     calls = []
     containers = [IMAGE_ID]
 
-    def _run_streaming(command, cwd=None, *, redact=(), raw_stdout=False):
+    def _run_streaming(
+        command, cwd=None, *, redact=(), raw_stdout=False, encoding=None
+    ):
         calls.append(command)
         stdout, stderr, exit_code = "", "", 0
         if command.endswith(" images -q"):

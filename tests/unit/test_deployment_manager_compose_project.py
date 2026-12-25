@@ -36,7 +36,9 @@ def commands(monkeypatch):
     """Record each command string that the manager runs; each one succeeds."""
     calls = []
 
-    def _run_streaming(command, cwd=None, *, redact=(), raw_stdout=False):
+    def _run_streaming(
+        command, cwd=None, *, redact=(), raw_stdout=False, encoding=None
+    ):
         calls.append(command)
         return "", "", 0
 

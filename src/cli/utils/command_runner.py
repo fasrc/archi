@@ -53,6 +53,7 @@ class CommandRunner:
         *,
         redact: Iterable[str] = (),
         raw_stdout: bool = False,
+        encoding: str | None = None,
     ) -> Tuple[str, str, int]:
         """Run command with real-time output streaming and proper exit code handling
 
@@ -62,9 +63,14 @@ class CommandRunner:
         not masked, for a caller that uses it only as a command argument (issue
         #872); the log lines and the returned stderr are still masked. Never log
         or print that raw stdout.
+
+        With ``encoding`` set, the output is decoded with it and each byte that
+        does not decode becomes U+FFFD, whatever the locale (issue #910). With
+        ``None`` the locale codec decodes it, as before.
         """
         redact = secret_values_to_mask(redact)
         posix = os.name == "posix"
+        decoding = {"encoding": encoding, "errors": "replace"} if encoding else {}
         command_list = shlex.split(command_str, posix=posix)
 
         logger.debug(f"Executing command: {mask_secret_values(command_str, redact)}")
@@ -76,6 +82,7 @@ class CommandRunner:
             text=True,
             bufsize=1,  # line-buffered
             cwd=cwd,
+            **decoding,
         )
 
         stdout_lines = []
