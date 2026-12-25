@@ -1,0 +1,155 @@
+diff --git i/docs/docs/cli_reference.md w/docs/docs/cli_reference.md
+index 0988e915..bfe852cd 100644
+--- i/docs/docs/cli_reference.md
++++ w/docs/docs/cli_reference.md
+@@ -116,7 +116,7 @@ archi delete -n my-archi --rmi
+ 
+ **Deployment names:** a `--name` value must not be empty and must not start or end with whitespace. `archi create`, `archi delete`, `archi restart`, `archi evaluate` and `archi sources build` refuse such a name before they do any work, so that `--name "alpha "` can never select the deployment `alpha`. An older `archi create` can have made a deployment directory with such a name. `archi delete --list` shows that name in quotes, for example `'alpha '`, and `archi delete --name` refuses it. Do not run `docker compose` or `podman compose` in that directory: compose removes the whitespace from the project name, so in the directory `archi-alpha ` it acts on the project `archi-alpha`, which is the deployment `alpha`. To remove the legacy deployment, list each container of that project with the directory that compose made it from: `docker ps -a --filter label=com.docker.compose.project=archi-alpha --format '{{.Names}} {{printf "%q" (.Label "com.docker.compose.project.working_dir")}}'` (`podman ps -a` takes the same options). A `docker ps` filter on the directory label does not find a directory whose name ends with whitespace. Remove with `docker rm -f` (or `podman rm -f`) only the containers whose quoted directory shows the whitespace, then delete the directory.
+ 
+-**Compose project names:** compose names a project after the directory of its compose file. It changes the name to lowercase and removes each character that is not `a-z`, `0-9`, `-` or `_`. So `archi-Alpha`, `archi-alpha.` and `archi-alpha` are all the project `archi-alpha`, and a compose command in one of these directories acts on the containers of the others. archi passes this project name to each compose command that it runs, with `-p`. So `COMPOSE_PROJECT_NAME` (in the shell or in the `.env` file of the deployment), a `name:` key in `compose.yaml` and a symlink in place of the deployment directory do not change the project of an archi command. An older archi did not pass `-p`. If one of these was in effect when an older archi made a deployment, the containers of that deployment are in another project. With Docker Compose, `compose down` does not find these containers, because they are not in the project of the deployment. podman-compose 1.4.0 stops and removes containers by name: its `compose down` also removes each container that has a fixed `container_name` in `compose.yaml` (each archi service except `grader` and `mattermost`), but no other container of the other project. So `archi delete`, `archi create --force` (also with `--dry`) and `archi evaluate --force` first list the containers that compose made from the deployment directory: `docker ps -a --filter label=com.docker.compose.project.working_dir=<directory> --format '{{.Names}} {{.Label "com.docker.compose.project"}}'` (`podman ps -a` with `--podman`). `<directory>` is the absolute path of the deployment directory and, if it is different, its real path, because podman-compose resolves symlinks. If a container in the list is in another project, the command refuses: it stops and removes nothing, and it prints each such container with its project and the listing command. The message masks each secret value of the deployment, as each archi message does; if a name shows `[REDACTED]`, run the listing command to see it. If the lookup fails (for example, the engine is not installed or its daemon is not running), the command logs a warning and continues as before. The lookup has no time limit: if the engine accepts the connection but does not answer, the command waits until the engine answers or you stop it. Before you run the command again, make sure that each container in the list belongs to this deployment: a container of another deployment that uses the same directory can also show in the list. Remove only the containers of this deployment with `docker rm -f <name>` (or `podman rm -f <name>`). `archi create`, `archi delete`, `archi restart` and `archi evaluate` refuse a `--name` when another directory directly in `ARCHI_DIR` gives the same project name, and the message names each directory. A second name of the same directory, for example `archi-Alpha` for `archi-alpha` on a case-insensitive file system, is not another directory. This includes a legacy directory such as `archi-alpha `: while it exists, `archi delete --name alpha` refuses. A `--name` value must also not hold `/` or a NUL character, so that a name such as `alpha/.` can not select the directory of another name. Before you run the command again, decide which directory to keep. Remove the other directory and its containers with the steps above: list the containers of the project with their directory, and remove only the containers that show the directory that you remove.
++**Compose project names:** compose names a project after the directory of its compose file. It changes the name to lowercase and removes each character that is not `a-z`, `0-9`, `-` or `_`. So `archi-Alpha`, `archi-alpha.` and `archi-alpha` are all the project `archi-alpha`, and a compose command in one of these directories acts on the containers of the others. archi passes this project name to each compose command that it runs, with `-p`. So `COMPOSE_PROJECT_NAME` (in the shell or in the `.env` file of the deployment), a `name:` key in `compose.yaml` and a symlink in place of the deployment directory do not change the project of an archi command. An older archi did not pass `-p`. If one of these was in effect when an older archi made a deployment, the containers of that deployment are in another project. With Docker Compose, `compose down` does not find these containers, because they are not in the project of the deployment. podman-compose 1.4.0 stops and removes containers by name: its `compose down` also removes each container that has a fixed `container_name` in `compose.yaml` (each archi service except `grader` and `mattermost`), but no other container of the other project. So `archi delete`, `archi create --force` (also with `--dry`) and `archi evaluate --force` first list the containers that compose made from the deployment directory: `docker ps -a --filter label=com.docker.compose.project.working_dir=<directory> --format '{{.Names}} {{.Label "com.docker.compose.project"}}'` (`podman ps -a` with `--podman`). `<directory>` is the absolute path of the deployment directory and, if it is different, its real path, because podman-compose resolves symlinks. If a container in the list is in another project, the command refuses: it stops and removes nothing, and it prints each such container with its project and the listing command. The message masks each secret value of the deployment, as each archi message does; if a name shows `[REDACTED]`, run the listing command to see it. If the lookup fails (for example, the engine is not installed or its daemon is not running), the command logs a warning and continues as before. If the engine accepts the connection but does not answer a lookup in 15 seconds, archi stops that lookup, logs a warning and continues as before. Only the lookup has this time limit: the compose commands that come after it (in `archi delete`, in `archi evaluate --force`, and in `archi create --force` without `--dry`) can still wait for such an engine until you stop the command. Before you run the command again, make sure that each container in the list belongs to this deployment: a container of another deployment that uses the same directory can also show in the list. Remove only the containers of this deployment with `docker rm -f <name>` (or `podman rm -f <name>`). `archi create`, `archi delete`, `archi restart` and `archi evaluate` refuse a `--name` when another directory directly in `ARCHI_DIR` gives the same project name, and the message names each directory. A second name of the same directory, for example `archi-Alpha` for `archi-alpha` on a case-insensitive file system, is not another directory. This includes a legacy directory such as `archi-alpha `: while it exists, `archi delete --name alpha` refuses. A `--name` value must also not hold `/` or a NUL character, so that a name such as `alpha/.` can not select the directory of another name. Before you run the command again, decide which directory to keep. Remove the other directory and its containers with the steps above: list the containers of the project with their directory, and remove only the containers that show the directory that you remove.
+ 
+ ---
+ 
+diff --git i/src/cli/managers/deployment_manager.py w/src/cli/managers/deployment_manager.py
+index 7266697b..3ae96837 100644
+--- i/src/cli/managers/deployment_manager.py
++++ w/src/cli/managers/deployment_manager.py
+@@ -19,6 +19,10 @@ logger = get_logger(__name__)
+ PROJECT_LABEL = "com.docker.compose.project"
+ WORKING_DIR_LABEL = "com.docker.compose.project.working_dir"
+ CONTAINER_PROJECT_FORMAT = '{{.Names}} {{.Label "%s"}}' % PROJECT_LABEL
++# The time limit of each container lookup, in seconds (issue #905). An engine
++# that accepts the connection but does not answer then gives a WARNING, as a
++# failed lookup does, and the command continues.
++LOOKUP_TIMEOUT_SECONDS = 15
+ 
+ 
+ class DeploymentError(Exception):
+@@ -104,16 +108,27 @@ class DeploymentManager:
+         self.secret_values = secret_values_to_mask(secret_values)
+ 
+     def _run_streaming(
+-        self, command: str, cwd: Path, *, raw_stdout: bool = False
++        self,
++        command: str,
++        cwd: Path,
++        *,
++        raw_stdout: bool = False,
++        timeout: float | None = None,
+     ) -> Tuple[str, str, int]:
+         """Run a compose command and return its output with secret values masked.
+ 
+         With ``raw_stdout=True`` the returned stdout is not masked, for use as a
+         command argument only (issue #872); never log it. The log lines and the
+-        returned stderr are still masked.
++        returned stderr are still masked. With ``timeout`` (seconds), a command
++        that has not ended in time is stopped and ``subprocess.TimeoutExpired``
++        is raised (issue #905); with ``None`` there is no time limit.
+         """
+         stdout, stderr, exit_code = CommandRunner.run_streaming(
+-            command, cwd=cwd, redact=self.secret_values, raw_stdout=raw_stdout
++            command,
++            cwd=cwd,
++            redact=self.secret_values,
++            raw_stdout=raw_stdout,
++            timeout=timeout,
+         )
+         return (
+             stdout if raw_stdout else self._mask(stdout),
+@@ -146,7 +161,9 @@ class DeploymentManager:
+         is the absolute path of ``deployment_dir`` or, if it differs, its real
+         path (podman-compose writes the real path), and returns each one whose
+         project label is not ``normalize_project_name(deployment_dir.name)``.
+-        A lookup that fails gives a masked WARNING and no containers.
++        A lookup that fails, or that has not ended after
++        ``LOOKUP_TIMEOUT_SECONDS`` (issue #905), gives a masked WARNING and no
++        containers.
+ 
+         The ``ps`` output is read raw (as in ``_image_ids``, issue #872): a
+         masked label would differ from the project and refuse the
+@@ -160,7 +177,10 @@ class DeploymentManager:
+             command = container_lookup_command(tool, directory)
+             try:
+                 stdout, stderr, exit_code = self._run_streaming(
+-                    command, cwd=deployment_dir, raw_stdout=True
++                    command,
++                    cwd=deployment_dir,
++                    raw_stdout=True,
++                    timeout=LOOKUP_TIMEOUT_SECONDS,
+                 )
+             except Exception as e:
+                 logger.warning(
+diff --git i/src/cli/utils/command_runner.py w/src/cli/utils/command_runner.py
+index ad6ddd2e..aab74159 100644
+--- i/src/cli/utils/command_runner.py
++++ w/src/cli/utils/command_runner.py
+@@ -11,6 +11,16 @@ from src.utils.logging import get_logger
+ logger = get_logger(__name__)
+ 
+ 
++def _stop(process: subprocess.Popen, grace: float = 5.0) -> None:
++    """Terminate ``process``; kill it if it has not ended after ``grace`` seconds."""
++    process.terminate()
++    try:
++        process.wait(timeout=grace)
++    except subprocess.TimeoutExpired:
++        process.kill()
++        process.wait()
++
++
+ class CommandRunner:
+     """Centralized command execution utility"""
+ 
+@@ -53,6 +63,7 @@ class CommandRunner:
+         *,
+         redact: Iterable[str] = (),
+         raw_stdout: bool = False,
++        timeout: float | None = None,
+     ) -> Tuple[str, str, int]:
+         """Run command with real-time output streaming and proper exit code handling
+ 
+@@ -62,6 +73,11 @@ class CommandRunner:
+         not masked, for a caller that uses it only as a command argument (issue
+         #872); the log lines and the returned stderr are still masked. Never log
+         or print that raw stdout.
++
++        With ``timeout`` (seconds), a command that has not ended in time is
++        stopped (terminate, then kill after 5 s) and ``subprocess.TimeoutExpired``
++        is raised, with each value of ``redact`` masked in its command (issue
++        #905). With ``None`` the call waits until the command ends.
+         """
+         redact = secret_values_to_mask(redact)
+         posix = os.name == "posix"
+@@ -110,19 +126,23 @@ class CommandRunner:
+ 
+         # Wait for command to finish
+         try:
+-            exit_code = process.wait()
++            exit_code = process.wait(timeout=timeout)
+             stdout_thread.join(timeout=5.0)  # Add timeout to prevent hanging
+             stderr_thread.join(timeout=5.0)
+ 
++        except subprocess.TimeoutExpired:
++            logger.debug(f"Command did not end in {timeout} s; stopping it")
++            _stop(process)
++            stdout_thread.join(timeout=1.0)
++            stderr_thread.join(timeout=1.0)
++            # The error of wait() holds the raw command: raise a masked one.
++            raise subprocess.TimeoutExpired(
++                mask_secret_values(command_str, redact), timeout
++            ) from None
++
+         except KeyboardInterrupt:
+             logger.info("Command interrupted by user")
+-            process.terminate()
+-            try:
+-                process.wait(timeout=5.0)
+-            except subprocess.TimeoutExpired:
+-                process.kill()
+-                process.wait()
+-
++            _stop(process)
+             stdout_thread.join(timeout=1.0)
+             stderr_thread.join(timeout=1.0)
+             raise
