@@ -231,3 +231,19 @@ change, and this `tasks.md`.
          `gh pr view 909 --repo fasrc/archi --json body -q .body > /tmp/pr-body-907.md`, edit
          that file, then `gh pr edit 909 --repo fasrc/archi --body-file /tmp/pr-body-907.md`.
          Confirm that `closingIssuesReferences` still prints `907`. Do not merge.
+
+## 4. Close the post-PR findings N1-N3 (nightly review, 2026-12-25, issue #910)
+
+- [x] 4.1 N1: decode the lookup as UTF-8 whatever the locale. `CommandRunner.run_streaming`
+      and `DeploymentManager._run_streaming` take a keyword-only `encoding` (default `None`,
+      every other caller unchanged); the lookup passes `encoding="utf-8"` (`errors="replace"`).
+      `is_same_directory` takes the real path of the file system form of the label. New
+      `tests/unit/test_foreign_lookup_locale.py` (4 tests, a child Python under `LC_ALL=C`
+      against a stub `docker`): red `4 failed` (3 x `[] == [('old-chatbot', 'nr-override')]`,
+      1 x no `encoding` keyword), green `4 passed`. Commit `813a3213`.
+- [x] 4.2 N2: the fake prints JSON as Go does (U+2028 and U+2029 escaped, U+0085 raw); new
+      `test_a_deployment_directory_with_a_line_separator_is_found` (U+0085, U+2028) and 5
+      parser cases that give `None`. Mutant M16 (`splitlines()`) fails the U+0085 case.
+- [x] 4.3 N3: spec, design and proposal describe the JSON format, the `raw_decode` parser,
+      `label_text` and the UTF-8 decode; mutant rows M3 and M15-M19 re-measured.
+

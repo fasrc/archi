@@ -21,23 +21,23 @@ The lookup filters `ps` on the exact `working_dir` label value, once for the abs
 
 ### D1. One `ps` over each container that has the label; a parser that needs an absolute directory
 
-`container_lookup_command(tool)` returns `<tool> ps -a --filter label=com.docker.compose.project.working_dir --format '{{.Names}} {{.Label "com.docker.compose.project"}} {{.Label "com.docker.compose.project.working_dir"}}'`, with each argument quoted by `shlex.quote`. A label filter with no value matches each container that has the label. Measured on the host: Docker 29.9.2 listed 40 of its 43 containers (the 3 others have no label) and Podman 6.1.4 skipped a container with no label; both exit 0 and print a directory with spaces, or with a trailing space, as it is.
+`container_lookup_command(tool)` returns `<tool> ps -a --filter label=com.docker.compose.project.working_dir --format '{{.Names}} {{json (.Label "com.docker.compose.project")}} {{json (.Label "com.docker.compose.project.working_dir")}}'`, with each argument quoted by `shlex.quote`. A label filter with no value matches each container that has the label. Measured on the host: Docker 29.9.2 listed 40 of its 43 containers (the 3 others have no label) and Podman 6.1.4 skipped a container with no label; both exit 0. `{{json ...}}` prints each label as a JSON string, so a space, a trailing space, a CR or an LF stays inside the quotes (post-PR F2).
 
-`parse_container_line(line)` (patched `:58`): the name ends at the first space (a container name has no space; the engines refuse one). The directory starts at the next `" /"`: compose writes an absolute directory. The text between is the project. The project can be empty, and it can hold a space: Docker Compose 5.6.1 refuses `COMPOSE_PROJECT_NAME='a b'` and podman-compose 1.4.0 changes that variable to `ab`, but podman-compose 1.4.0 keeps a `-p 'a b'` value as given (measured by a refuter; also `podman_compose.py` 1.4.0 normalizes only when `-p` is absent). A line with no name, or with no absolute directory, gives `None` and is skipped, so a relative or empty label never matches.
+`parse_container_line(line)` (`deployment_manager.py:60`): the name ends at the first space (a container name has no space; the engines refuse one). The project and the directory follow as JSON strings, read with `json.JSONDecoder().raw_decode`, with one space between them and nothing after the directory. Each must be a `str`, and the directory must start with `/`: compose writes an absolute directory. The project can be empty, and it can hold a space: Docker Compose 5.6.1 refuses `COMPOSE_PROJECT_NAME='a b'` and podman-compose 1.4.0 changes that variable to `ab`, but podman-compose 1.4.0 keeps a `-p 'a b'` value as given (measured by a refuter; also `podman_compose.py` 1.4.0 normalizes only when `-p` is absent). A line that does not parse, or with no name or no absolute directory, gives `None` and is skipped, so a relative or empty label never matches.
 
-The line is NOT stripped: a legacy directory such as `archi-alpha ` keeps its trailing space in the label (measured with both engines; also `tests/unit/test_cli_deployment_name_whitespace.py:244`). A stripped line would make `<ARCHI_DIR>/archi-alpha ` the directory of `archi-alpha`.
+The line is not stripped. A legacy directory such as `archi-alpha ` keeps its trailing space in the label (measured with both engines; also `tests/unit/test_cli_deployment_name_whitespace.py:244`); with quoted fields that space is inside the quotes, so a strip changes nothing that an engine prints (mutant M3 is equivalent).
 
-The output is split at `"\n"` only (patched `:226`), not with `str.splitlines()`, which also splits at U+2028, U+2029, `\x85`, `\x0b`, `\x0c` and `\x1c`-`\x1e`. The lookup now lists each compose container of the host, so with `splitlines()` a label of an unrelated directory could add a container that does not exist to the refusal (a refuter made `ghost` appear with real Docker). Text-mode `Popen` already turns `\r\n` and `\r` into `\n`.
+The output is decoded as UTF-8 with `errors="replace"` whatever the locale (issue #910, N1): `run_streaming` gets `encoding="utf-8"` for this lookup only. Under a locale that is not UTF-8, the locale codec stopped the read at the first byte that is not ASCII and hid each container after it, and the lookup now lists each compose container of the host. The output is split at `"\n"` only, not with `str.splitlines()`, which also splits at U+2028, U+2029, `\x85`, `\x0b`, `\x0c` and `\x1c`-`\x1e`. In a JSON string the engines escape the control characters, U+2028 and U+2029, but Docker 29.9.2 and Podman 6.1.4 print U+0085 raw (issue #910, N2), so with `splitlines()` the line of a deployment directory that holds U+0085 is cut and its container is not found (mutant M16). Text-mode `Popen` turns `\r\n` and `\r` into `\n`; JSON escapes a CR or LF inside a field.
 
-Alternatives: one filtered `ps` per spelling (there is no list of spellings to filter on); `{{json ...}}` or `printf "%q"` for the directory (a Go-quoted string needs a parser of its own, and the issue prescribes a plain split); the first staged parser, `line.split(" ", 2)` (it lost a project with a space, mutant M4).
+Alternatives: one filtered `ps` per spelling (there is no list of spellings to filter on); the plain label fields of the first version (a CR or LF in a label split the line, post-PR F2, so `{{json ...}}` replaced them); `printf "%q"` for the directory (a Go-quoted string needs a parser of its own; JSON has one in the standard library); the first staged parser, `line.split(" ", 2)` (it lost a project with a space, mutant M4).
 
 ### D2. A container is of the deployment if its label is an exact spelling or has the same real path
 
 `is_same_directory(label_directory, deployment_dir, real_path)` (patched `:85`), with `real_path = os.path.realpath(deployment_dir)` computed once per lookup (patched `:222`):
 
-1. True if the label is `label_text(str(deployment_dir.absolute()))` or `label_text(real_path)`. `label_text` (patched `:76`) is `os.fsencode(path).decode("utf-8", "replace")`: Docker 29.9.2 stores and prints each byte of a path that is not UTF-8 as U+FFFD, in a label and in a `ps` filter value alike. These are the values that the #902 filters matched, so every container that the #902 lookup found is still found. For a UTF-8 path, this step also matches the deployment's own labels with no file system call.
-2. Else true if `os.path.realpath(label_directory) == real_path`.
-3. If `os.path.realpath` raises `ValueError` (a label that holds a NUL; a refuter made one through the Docker API) or `OSError`, the label does not match. One odd container of another directory must not stop the lookup of every deployment: before this guard, `archi delete` failed with `embedded null byte`.
+1. True if the label is `label_text(str(deployment_dir.absolute()))` or `label_text(real_path)`. `label_text` (`deployment_manager.py:91`) gives one U+FFFD for each byte of `os.fsencode(path)` that is not UTF-8 (post-PR F1: a decode with `errors="replace"` gave one U+FFFD for a cut multi-byte sequence): Docker 29.9.2 stores and prints each byte of a path that is not UTF-8 as U+FFFD, in a label and in a `ps` filter value alike. These are the values that the #902 filters matched, so every container that the #902 lookup found is still found. For a UTF-8 path, this step also matches the deployment's own labels with no file system call.
+2. Else true if `os.path.realpath` of the label is `real_path`. The label is UTF-8 text, so its real path is taken from `os.fsdecode(label_directory.encode("utf-8", "surrogateescape"))`, the file system form of its bytes, whatever the locale (issue #910, N1).
+3. If `os.path.realpath` raises `ValueError` (a label that holds a NUL, a refuter made one through the Docker API; or a `UnicodeEncodeError`), `OSError` or `RecursionError` (post-PR F3), the label does not match. One odd container of another directory must not stop the lookup of every deployment: before this guard, `archi delete` failed with `embedded null byte`.
 
 The condition is `other != project and is_same_directory(...) and (name, other) not in found`, in this order: the real path is computed only for a container of another project, and each pair is returned once (the dedupe keeps the #902 contract).
 
@@ -110,7 +110,7 @@ Each mutant was applied alone to the patched `deployment_manager.py`, then `test
 |---|---|---|
 | M1 compare the label as given, not its real path | 2 | `test_delete_refuses_a_container_made_through_another_spelling` |
 | M2 accept a line with no absolute directory | 3 | `test_a_lookup_line_splits_into_name_project_and_directory[no-directory]` |
-| M3 strip the line before the parse | 2 | `test_a_lookup_line_splits_into_name_project_and_directory[trailing-space]` |
+| M3 strip the line before the parse | 0 | none: equivalent with quoted fields (re-measured 2026-12-25; no engine prints whitespace outside the quotes) |
 | M4 split at the first two spaces (the first staged parser) | 8 | `test_a_project_with_a_space_is_found` |
 | M5 drop the empty-name check | 1 | `test_a_lookup_line_splits_into_name_project_and_directory[no-name]` |
 | M6 drop the project comparison | 10 | `test_only_the_containers_of_another_project_are_returned` |
@@ -122,8 +122,13 @@ Each mutant was applied alone to the patched `deployment_manager.py`, then `test
 | M12 drop the directory sentence of the message | 31 | `test_delete_refuses_a_container_made_through_another_spelling` |
 | M13 let `os.path.realpath` raise `ValueError` | 1 | `test_an_odd_label_of_another_directory_does_not_stop_the_lookup` |
 | M14 drop the exact match in engine text | 1 | `test_a_path_that_is_not_utf8_is_found_as_the_engine_stores_it` |
-| M15 engine text with `surrogateescape` | 1 | `test_a_path_that_is_not_utf8_is_found_as_the_engine_stores_it` |
-| M16 split the output with `splitlines()` | 6 | `test_a_line_separator_in_a_label_adds_no_container` |
+| M15 keep the surrogates in `label_text` (no U+FFFD) | 3 | `test_a_path_that_is_not_utf8_is_found_as_the_engine_stores_it` |
+| M16 split the output with `splitlines()` | 1 | `test_a_deployment_directory_with_a_line_separator_is_found[nel]` |
+| M17 no `encoding="utf-8"` in the lookup | 3 | `test_foreign_lookup_locale.py::test_a_non_ascii_container_before_it_does_not_hide_the_foreign_one` |
+| M18 real path of the label as given (no file system form) | 1 | `test_foreign_lookup_locale.py::test_a_non_ascii_symlink_spelling_of_the_directory_is_found` |
+| M19 strict UTF-8 in `run_streaming` (no `errors="replace"`) | 1 | `test_foreign_lookup_locale.py::test_the_runner_decodes_utf8_with_replacement_when_asked` |
+
+Rows M3 and M15-M19 were measured on 2026-12-25 (issue #910) with `test_deployment_manager_foreign_project.py`, `test_force_teardown_foreign_refusal.py` and `test_foreign_lookup_locale.py` (104 tests).
 
 Not mutated: the `OSError` half of `except (OSError, ValueError)`. On Python 3.11 `os.path.realpath` does not raise `OSError` (a refuter checked a missing path, an unreadable parent and a symlink loop), so no test can reach it; it stays as a guard for other Python versions.
 

@@ -82,6 +82,16 @@ def engine_text(path):
     )
 
 
+def engine_json(text):
+    """``text`` as a ``{{json}}`` field of Docker 29.9.2 and Podman 6.1.4.
+
+    Go escapes U+2028 and U+2029 and keeps U+0085 and other characters raw
+    (measured, issue #910).
+    """
+    quoted = json.dumps(text, ensure_ascii=False)
+    return quoted.replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
+
+
 def ps_output(command, containers):
     """Return the stdout of a ``ps`` lookup, as the engine prints it.
 
@@ -107,13 +117,10 @@ def ps_output(command, containers):
             name, _, project = line.partition(" ")
             lines.append(
                 format_.replace("{{.Names}}", name)
-                .replace(
-                    '{{json (.Label "%s")}}' % PROJECT_LABEL,
-                    json.dumps(project, ensure_ascii=False),
-                )
+                .replace('{{json (.Label "%s")}}' % PROJECT_LABEL, engine_json(project))
                 .replace(
                     '{{json (.Label "%s")}}' % WORKING_DIR_LABEL,
-                    json.dumps(directory, ensure_ascii=False),
+                    engine_json(directory),
                 )
                 .replace('{{.Label "%s"}}' % WORKING_DIR_LABEL, directory)
                 .replace('{{.Label "%s"}}' % PROJECT_LABEL, project)
@@ -224,6 +231,11 @@ def test_the_lookup_is_one_ps_command_for_each_compose_container(
         ('old-chatbot "nr-override"', None),
         ("", None),
         (' "nr-override" "/srv/archi-alpha"', None),
+        ("old-chatbot nr-override /srv/archi-alpha", None),
+        ('old-chatbot 1 "/srv/archi-alpha"', None),
+        ('old-chatbot "nr-override" 1', None),
+        ('old-chatbot "nr-override" "/srv/archi-alpha" x', None),
+        ('old-chatbot "nr-override"  "/srv/archi-alpha"', None),
     ],
     ids=[
         "plain",
@@ -236,6 +248,11 @@ def test_the_lookup_is_one_ps_command_for_each_compose_container(
         "two-fields",
         "blank",
         "no-name",
+        "not-json",
+        "project-not-a-string",
+        "directory-not-a-string",
+        "text-after-the-directory",
+        "two-spaces",
     ],
 )
 def test_a_lookup_line_splits_into_name_project_and_directory(line, fields):
@@ -380,6 +397,24 @@ def test_a_line_separator_in_a_label_adds_no_container(archi_dir, runner, separa
     runner["ps"][label] = "other-chatbot nr-other\n"
 
     assert DeploymentManager().foreign_project_containers(directory) == []
+
+
+@pytest.mark.parametrize("separator", ["\x85", "\u2028"], ids=["nel", "u2028"])
+def test_a_deployment_directory_with_a_line_separator_is_found(
+    tmp_path, runner, separator
+):
+    # The engines print U+0085 raw inside a {{json}} string. Only a newline
+    # ends a line: str.splitlines() also splits at U+0085 and cut the line of
+    # the deployment's own container (issue #910, N2).
+    try:
+        directory = _deployment(tmp_path.resolve() / f"a{separator}b" / "archi-alpha")
+    except (OSError, UnicodeEncodeError):
+        pytest.skip("the file system refuses the name")
+    runner["ps"][str(directory)] = FOREIGN
+
+    found = DeploymentManager().foreign_project_containers(directory)
+
+    assert found == [("old-chatbot", "nr-override")]
 
 
 def test_an_odd_label_of_another_directory_does_not_stop_the_lookup(archi_dir, runner):
