@@ -133,3 +133,13 @@
       7. Confirm the link: `gh pr view <number> --repo fasrc/archi --json closingIssuesReferences
          -q '.closingIssuesReferences[].number'` prints `905`. If it does not, fix the body
          with `gh pr edit` and check again.
+
+## 3. Nightly review (2026-12-25)
+
+- [x] 3.1 Codex adversarial review, round 1, on `d2b21132`: (a) [high] a child of the stopped
+      command that holds the pipes kept Python open after the `TimeoutExpired` (measured: exit
+      after 30 s); the reader threads of a timed call are now daemon threads. (b) [medium] the
+      lookup WARNING masked the error text but not the directory; both WARNINGs now mask the
+      whole message. Red first: `test_a_child_that_holds_the_pipes_does_not_keep_python_open`
+      (Python did not exit in 30 s) and `test_a_failed_lookup_masks_a_secret_value_in_the_directory`
+      (2 failed, the raw path in the WARNING).

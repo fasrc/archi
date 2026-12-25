@@ -77,7 +77,9 @@ class CommandRunner:
         With ``timeout`` (seconds), a command that has not ended in time is
         stopped (terminate, then kill after 5 s) and ``subprocess.TimeoutExpired``
         is raised, with each value of ``redact`` masked in its command (issue
-        #905). With ``None`` the call waits until the command ends.
+        #905). A child of the command that holds its output open does not keep
+        Python open after that. With ``None`` the call waits until the command
+        ends.
         """
         redact = secret_values_to_mask(redact)
         posix = os.name == "posix"
@@ -113,12 +115,16 @@ class CommandRunner:
             finally:
                 stream.close()
 
-        # Start threads for non-blocking reads
+        # Start threads for non-blocking reads. With a time limit they are
+        # daemon threads: a child of the stopped process can hold the pipes
+        # open, and a blocked reader must not keep Python open after the
+        # TimeoutExpired (Codex review of PR #908).
+        daemon = timeout is not None
         stdout_thread = threading.Thread(
-            target=_read_stream, args=(process.stdout, stdout_lines, "")
+            target=_read_stream, args=(process.stdout, stdout_lines, ""), daemon=daemon
         )
         stderr_thread = threading.Thread(
-            target=_read_stream, args=(process.stderr, stderr_lines, "")
+            target=_read_stream, args=(process.stderr, stderr_lines, ""), daemon=daemon
         )
 
         stdout_thread.start()

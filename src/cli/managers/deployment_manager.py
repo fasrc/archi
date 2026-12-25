@@ -183,15 +183,18 @@ class DeploymentManager:
                     timeout=LOOKUP_TIMEOUT_SECONDS,
                 )
             except Exception as e:
+                # Mask the whole message: the directory can hold a secret
+                # value too (Codex review of PR #908).
                 logger.warning(
-                    f"Could not list the containers of {directory}: "
-                    f"{self._mask(str(e))}"
+                    self._mask(f"Could not list the containers of {directory}: {e}")
                 )
                 continue
             if exit_code != 0:
                 logger.warning(
-                    f"Could not list the containers of {directory} "
-                    f"(exit code {exit_code}): {stderr.strip()}"
+                    self._mask(
+                        f"Could not list the containers of {directory} "
+                        f"(exit code {exit_code}): {stderr.strip()}"
+                    )
                 )
                 continue
             for line in stdout.splitlines():

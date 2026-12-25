@@ -9,9 +9,13 @@ With no ``timeout`` it waits until the command ends, as before.
 """
 
 import io
+import os
+import signal
 import subprocess
 import sys
+import textwrap
 import time
+from pathlib import Path
 
 import pytest
 
@@ -19,6 +23,7 @@ from src.cli.utils import command_runner
 from src.cli.utils.command_runner import CommandRunner
 
 SECRET = "s3cr3t-value-0123"
+REPO_ROOT = Path(__file__).resolve().parents[2]
 # One process, no child: terminate stops it and closes its pipes.
 SLEEP = f"{sys.executable} -c 'import time; time.sleep(30)'"
 
@@ -136,3 +141,41 @@ def test_a_command_that_ends_in_time_returns_its_output():
 
 def test_with_no_time_limit_the_call_is_unchanged():
     assert CommandRunner.run_streaming("echo ok") == ("ok\n", "", 0)
+
+
+def test_a_child_that_holds_the_pipes_does_not_keep_python_open(tmp_path):
+    # Codex review of PR #908: terminate stops only the process. A child of
+    # it can keep the pipes open, and the reader threads then kept Python
+    # open after the TimeoutExpired, until that child ended.
+    pid_file = tmp_path / "child.pid"
+    command = f"sh -c 'sleep 60 & echo $! > {pid_file}; exec sleep 60'"
+    code = textwrap.dedent(
+        f"""
+        import subprocess
+        from src.cli.utils.command_runner import CommandRunner
+        try:
+            CommandRunner.run_streaming({command!r}, timeout=0.3)
+        except subprocess.TimeoutExpired:
+            print("timed out", flush=True)
+        """
+    )
+    begin = time.monotonic()
+    try:
+        result = subprocess.run(
+            [sys.executable, "-c", code],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail("Python did not exit in 30 s after the time limit")
+    finally:
+        if pid_file.exists() and pid_file.read_text().strip():
+            try:
+                os.kill(int(pid_file.read_text()), signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+    assert result.stdout == "timed out\n", result.stderr
+    assert time.monotonic() - begin < 20

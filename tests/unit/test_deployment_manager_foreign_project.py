@@ -499,6 +499,42 @@ def test_a_failed_lookup_warns_and_delete_goes_on(
     assert not any(SECRET in r.getMessage() for r in caplog.records)
 
 
+@pytest.mark.parametrize(
+    ("ps_result", "ps_error", "warning"),
+    [
+        (("", "Cannot connect\n", 1), None, " (exit code 1): Cannot connect"),
+        (
+            None,
+            subprocess.TimeoutExpired("docker ps", 15),
+            ": Command 'docker ps' timed out after 15 seconds",
+        ),
+    ],
+    ids=["exit-code", "time-limit"],
+)
+def test_a_failed_lookup_masks_a_secret_value_in_the_directory(
+    tmp_path, runner, caplog, ps_result, ps_error, warning
+):
+    # Codex review of PR #908: the WARNING masked the error text but not the
+    # directory, so a secret value in the path showed (issue #905 masks each
+    # WARNING with the deployment's secret values).
+    directory = _deployment(tmp_path.resolve() / SECRET / "archi-alpha")
+    runner["ps_result"] = ps_result
+    runner["ps_error"] = ps_error
+    caplog.set_level(logging.DEBUG, logger=dm_module.__name__)
+
+    found = DeploymentManager(secret_values=[SECRET]).foreign_project_containers(
+        directory
+    )
+
+    assert found == []
+    masked = str(directory).replace(SECRET, "[REDACTED]")
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert warnings == [f"Could not list the containers of {masked}{warning}"] * len(
+        runner["calls"]
+    )
+    assert not any(SECRET in r.getMessage() for r in caplog.records)
+
+
 def test_delete_of_a_missing_directory_runs_no_lookup(archi_dir, runner):
     DeploymentManager().delete_deployment("alpha")
 

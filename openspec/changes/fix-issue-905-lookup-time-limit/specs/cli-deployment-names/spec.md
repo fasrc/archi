@@ -25,6 +25,14 @@ Each foreign-container lookup (the `docker ps -a` or `podman ps -a` command that
 - **WHEN** the process does not end in the time limit and does not end in the 5 seconds after `terminate`
 - **THEN** `run_streaming` calls `kill`, waits for the process, and raises `subprocess.TimeoutExpired`
 
+#### Scenario: a child that holds the pipes does not keep the CLI open
+- **WHEN** the command starts a child that keeps its stdout and stderr open, and the command does not end in the time limit
+- **THEN** `run_streaming` raises `subprocess.TimeoutExpired`, and the Python process can exit at once after that
+
+#### Scenario: a secret value in the directory is masked in the WARNING
+- **WHEN** the deployment directory path holds a secret value of the deployment, and the lookup exits non-zero or does not end in time
+- **THEN** each WARNING shows the secret value as `[REDACTED]`, also in the directory
+
 #### Scenario: with no time limit the runner is unchanged
 - **WHEN** `CommandRunner.run_streaming("echo ok")` runs with no `timeout`, or a `KeyboardInterrupt` arrives while it waits
 - **THEN** it returns `("ok\n", "", 0)`, or it terminates the process, waits up to 5 seconds, and raises the `KeyboardInterrupt` again, as before
