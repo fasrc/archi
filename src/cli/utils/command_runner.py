@@ -54,6 +54,7 @@ class CommandRunner:
         redact: Iterable[str] = (),
         raw_stdout: bool = False,
         encoding: str | None = None,
+        log_stdout: bool = True,
     ) -> Tuple[str, str, int]:
         """Run command with real-time output streaming and proper exit code handling
 
@@ -67,6 +68,10 @@ class CommandRunner:
         With ``encoding`` set, the output is decoded with it and each byte that
         does not decode becomes U+FFFD, whatever the locale (issue #910). With
         ``None`` the locale codec decodes it, as before.
+
+        With ``log_stdout=False`` the stdout lines are not logged, for output
+        that a mask of each line can not cover (issue #910); stderr is still
+        logged, masked.
         """
         redact = secret_values_to_mask(redact)
         posix = os.name == "posix"
@@ -88,12 +93,14 @@ class CommandRunner:
         stdout_lines = []
         stderr_lines = []
 
-        def _read_stream(stream, collector, prefix=""):
+        def _read_stream(stream, collector, prefix="", log=True):
             """Read from stream and collect lines while printing in real-time"""
             try:
                 for line in iter(stream.readline, ""):
                     if line:
                         collector.append(line)
+                        if not log:
+                            continue
                         # Print with prefix for clarity
                         masked = mask_secret_values(line.rstrip(), redact)
                         logger.debug(f"{prefix}{masked}")
@@ -106,7 +113,7 @@ class CommandRunner:
 
         # Start threads for non-blocking reads
         stdout_thread = threading.Thread(
-            target=_read_stream, args=(process.stdout, stdout_lines, "")
+            target=_read_stream, args=(process.stdout, stdout_lines, "", log_stdout)
         )
         stderr_thread = threading.Thread(
             target=_read_stream, args=(process.stderr, stderr_lines, "")

@@ -177,12 +177,13 @@ class DeploymentManager:
         *,
         raw_stdout: bool = False,
         encoding: str | None = None,
+        log_stdout: bool = True,
     ) -> Tuple[str, str, int]:
         """Run a compose command and return its output with secret values masked.
 
         With ``raw_stdout=True`` the returned stdout is not masked, for use as a
         command argument only (issue #872); never log it. The log lines and the
-        returned stderr are still masked. ``encoding`` goes to
+        returned stderr are still masked. ``encoding`` and ``log_stdout`` go to
         ``CommandRunner.run_streaming`` (issue #910).
         """
         stdout, stderr, exit_code = CommandRunner.run_streaming(
@@ -191,6 +192,7 @@ class DeploymentManager:
             redact=self.secret_values,
             raw_stdout=raw_stdout,
             encoding=encoding,
+            log_stdout=log_stdout,
         )
         return (
             stdout if raw_stdout else self._mask(stdout),
@@ -238,9 +240,15 @@ class DeploymentManager:
         command = container_lookup_command(tool)
         try:
             # UTF-8 whatever the locale: a byte that is not ASCII must not stop
-            # the read and hide the containers after it (issue #910).
+            # the read and hide the containers after it (issue #910). The
+            # output is not logged: it lists each compose container of the
+            # host, and JSON escapes can hide a secret value from the mask.
             stdout, stderr, exit_code = self._run_streaming(
-                command, cwd=deployment_dir, raw_stdout=True, encoding="utf-8"
+                command,
+                cwd=deployment_dir,
+                raw_stdout=True,
+                encoding="utf-8",
+                log_stdout=False,
             )
         except Exception as e:
             logger.warning(

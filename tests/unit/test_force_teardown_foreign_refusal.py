@@ -84,7 +84,13 @@ def _flaky_engine(monkeypatch, failures, directory):
     calls: List[str] = []
 
     def _run_streaming(
-        command, cwd=None, *, redact=(), raw_stdout=False, encoding=None
+        command,
+        cwd=None,
+        *,
+        redact=(),
+        raw_stdout=False,
+        encoding=None,
+        log_stdout=True,
     ):
         calls.append(command)
         if " ps -a " in command:

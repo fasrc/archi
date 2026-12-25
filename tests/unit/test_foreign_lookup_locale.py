@@ -13,6 +13,7 @@ as Docker 29.9.2 does.
 """
 
 import json
+import logging
 import os
 import subprocess
 import sys
@@ -20,6 +21,8 @@ from pathlib import Path
 
 import pytest
 
+from src.cli.managers.deployment_manager import DeploymentManager
+from src.cli.utils.command_runner import CommandRunner
 from tests.unit.test_deployment_manager_foreign_project import engine_text
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -141,3 +144,39 @@ def test_the_runner_decodes_utf8_with_replacement_when_asked(tmp_path):
     report = _run_child(RUNNER_CHILD, f"cat {data}", env)
 
     assert report["stdout"] == "josé \ufffd end\n"
+
+
+def test_the_lookup_output_is_not_logged(tmp_path, monkeypatch, caplog):
+    # Codex review of PR #909, round 2: the lookup prints each label as a JSON
+    # string, and JSON writes a quote or a backslash with an escape, so the
+    # mask of each DEBUG line missed such a secret value. The lookup output
+    # (each compose container of the host) is now not logged.
+    secret = 'pa"ss\\word-0123456789'
+    directory = _deployment(tmp_path.resolve() / "archi-alpha")
+    output = _line("old-chatbot", f"nr-{secret}", engine_text(str(directory)))
+    env = _ascii_env(tmp_path, f"{output}\n".encode("utf-8"))
+    monkeypatch.setenv("PATH", env["PATH"])
+    monkeypatch.setenv("ARCHI_TEST_PS_OUTPUT", env["ARCHI_TEST_PS_OUTPUT"])
+    caplog.set_level(logging.DEBUG)
+
+    found = DeploymentManager(secret_values=[secret]).foreign_project_containers(
+        directory
+    )
+
+    assert found == [("old-chatbot", f"nr-{secret}")]
+    escaped = json.dumps(secret)[1:-1]
+    messages = [record.getMessage() for record in caplog.records]
+    assert any(m.startswith("Executing command:") for m in messages), messages
+    assert not any(secret in m or escaped in m for m in messages), messages
+
+
+def test_the_runner_can_keep_stdout_out_of_the_log(tmp_path, caplog):
+    data = tmp_path / "data"
+    data.write_text("a line of stdout\n")
+    caplog.set_level(logging.DEBUG)
+
+    result = CommandRunner.run_streaming(f"cat {data}", log_stdout=False)
+
+    assert result == ("a line of stdout\n", "", 0)
+    messages = [record.getMessage() for record in caplog.records]
+    assert not any("a line of stdout" in m for m in messages), messages

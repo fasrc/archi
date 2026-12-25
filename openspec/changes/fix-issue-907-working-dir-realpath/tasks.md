@@ -246,4 +246,11 @@ change, and this `tasks.md`.
       parser cases that give `None`. Mutant M16 (`splitlines()`) fails the U+0085 case.
 - [x] 4.3 N3: spec, design and proposal describe the JSON format, the `raw_decode` parser,
       `label_text` and the UTF-8 decode; mutant rows M3 and M15-M19 re-measured.
+- [x] 4.4 Codex adversarial review, round 2, on `992b31da`: [medium] a secret value with a
+      quote or a backslash survived the mask of each DEBUG line in JSON-escaped form.
+      `run_streaming` takes a keyword-only `log_stdout` (default `True`); the lookup passes
+      `False`. Red first: `test_the_lookup_output_is_not_logged` (the escaped value in a DEBUG
+      record) and `test_the_runner_can_keep_stdout_out_of_the_log` (no keyword): `2 failed`.
+      The other round-2 finding (a hung mount under an unrelated label) is the recorded
+      trade-off of design "Risks / Trade-offs"; it is tracked in its own issue.
 

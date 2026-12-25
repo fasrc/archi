@@ -37,7 +37,13 @@ def commands(monkeypatch):
     calls = []
 
     def _run_streaming(
-        command, cwd=None, *, redact=(), raw_stdout=False, encoding=None
+        command,
+        cwd=None,
+        *,
+        redact=(),
+        raw_stdout=False,
+        encoding=None,
+        log_stdout=True,
     ):
         calls.append(command)
         return "", "", 0

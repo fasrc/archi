@@ -47,7 +47,13 @@ def _patch_runner(
     calls = []
 
     def _run_streaming(
-        command, cwd=None, *, redact=(), raw_stdout=False, encoding=None
+        command,
+        cwd=None,
+        *,
+        redact=(),
+        raw_stdout=False,
+        encoding=None,
+        log_stdout=True,
     ):
         calls.append({"command": command, "redact": redact, "raw_stdout": raw_stdout})
         if command.endswith(" images -q"):
@@ -139,7 +145,13 @@ def test_manager_raw_stdout_keeps_stderr_masked(deployment_dir, monkeypatch):
     seen = []
 
     def _run_streaming(
-        command, cwd=None, *, redact=(), raw_stdout=False, encoding=None
+        command,
+        cwd=None,
+        *,
+        redact=(),
+        raw_stdout=False,
+        encoding=None,
+        log_stdout=True,
     ):
         seen.append(raw_stdout)
         return f"out {SECRET}\n", f"err {SECRET}\n", 0
@@ -182,7 +194,13 @@ def _patch_compose(monkeypatch, *, images_exit_code=0, images_error=None):
     containers = [IMAGE_ID]
 
     def _run_streaming(
-        command, cwd=None, *, redact=(), raw_stdout=False, encoding=None
+        command,
+        cwd=None,
+        *,
+        redact=(),
+        raw_stdout=False,
+        encoding=None,
+        log_stdout=True,
     ):
         calls.append(command)
         stdout, stderr, exit_code = "", "", 0
