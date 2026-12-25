@@ -17,6 +17,7 @@ import itertools
 import logging
 import os
 import shlex
+import subprocess
 
 import click
 import pytest
@@ -86,12 +87,20 @@ def runner(monkeypatch):
 
     ``ps`` maps a working directory to the stdout of its lookup (default: no
     container); ``ps_result`` or ``ps_error`` makes each lookup fail. Each
-    compose command succeeds with no output.
+    compose command succeeds with no output. ``timeouts`` records the
+    ``timeout`` of each command, in the order of ``calls`` (issue #905).
     """
-    state = {"calls": [], "ps": {}, "ps_result": None, "ps_error": None}
+    state = {
+        "calls": [],
+        "timeouts": [],
+        "ps": {},
+        "ps_result": None,
+        "ps_error": None,
+    }
 
-    def _run_streaming(command, cwd=None, *, redact=(), raw_stdout=False):
+    def _run_streaming(command, cwd=None, *, redact=(), raw_stdout=False, timeout=None):
         state["calls"].append(command)
+        state["timeouts"].append(timeout)
         if " ps -a " in command:
             if state["ps_error"] is not None:
                 raise state["ps_error"]
@@ -198,7 +207,7 @@ def test_a_failed_lookup_of_one_path_does_not_hide_the_other(
     runner["ps"][str(target)] = FOREIGN
     results = {str(link): ("", "Error: engine busy\n", 125)}
 
-    def _run_streaming(command, cwd=None, *, redact=(), raw_stdout=False):
+    def _run_streaming(command, cwd=None, *, redact=(), raw_stdout=False, timeout=None):
         runner["calls"].append(command)
         directory = shlex.split(command)[4].split("=", 2)[2]
         return results.get(directory, (runner["ps"].get(directory, ""), "", 0))
@@ -226,7 +235,7 @@ def test_a_raised_lookup_of_one_path_does_not_hide_the_other(
     link.symlink_to(target, target_is_directory=True)
     runner["ps"][str(target)] = FOREIGN
 
-    def _run_streaming(command, cwd=None, *, redact=(), raw_stdout=False):
+    def _run_streaming(command, cwd=None, *, redact=(), raw_stdout=False, timeout=None):
         runner["calls"].append(command)
         directory = shlex.split(command)[4].split("=", 2)[2]
         if directory == str(link):
@@ -243,6 +252,69 @@ def test_a_raised_lookup_of_one_path_does_not_hide_the_other(
     warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
     assert warnings == [
         f"Could not list the containers of {link}: engine socket closed"
+    ]
+
+
+def test_each_lookup_has_a_time_limit_of_15_seconds(tmp_path, archi_dir, runner):
+    # An engine that accepts the connection but never answers made the lookup
+    # wait forever (issue #905). Each lookup, of the path as given and of the
+    # real path, now has the time limit.
+    target = _deployment(tmp_path.resolve() / "elsewhere" / "archi-real")
+    link = archi_dir / "archi-alpha"
+    link.symlink_to(target, target_is_directory=True)
+
+    DeploymentManager().foreign_project_containers(link)
+
+    assert dm_module.LOOKUP_TIMEOUT_SECONDS == 15
+    assert len(runner["calls"]) == 2, runner["calls"]
+    assert runner["timeouts"] == [dm_module.LOOKUP_TIMEOUT_SECONDS] * 2
+
+
+def test_delete_gives_the_time_limit_to_the_lookup_only(archi_dir, runner):
+    # The compose commands after the lookup keep no time limit (issue #905,
+    # out of scope): a slow but working `compose down` must not be stopped.
+    directory = _deployment(archi_dir / "archi-alpha")
+
+    DeploymentManager().delete_deployment(
+        "alpha", remove_images=True, remove_files=True
+    )
+
+    compose = f"docker compose -f {directory / 'compose.yaml'} -p archi-alpha"
+    assert list(zip(runner["calls"], runner["timeouts"])) == [
+        (lookup_command("docker", directory), dm_module.LOOKUP_TIMEOUT_SECONDS),
+        (f"{compose} images -q", None),
+        (f"{compose} down", None),
+    ]
+
+
+def test_a_timed_out_lookup_of_one_path_does_not_hide_the_other(
+    tmp_path, archi_dir, runner, monkeypatch, caplog
+):
+    # As the raised lookup above, with the error of the time limit (#905).
+    target = _deployment(tmp_path.resolve() / "elsewhere" / "archi-real")
+    link = archi_dir / "archi-alpha"
+    link.symlink_to(target, target_is_directory=True)
+    runner["ps"][str(target)] = FOREIGN
+
+    def _run_streaming(command, cwd=None, *, redact=(), raw_stdout=False, timeout=None):
+        runner["calls"].append(command)
+        directory = shlex.split(command)[4].split("=", 2)[2]
+        if directory == str(link):
+            raise subprocess.TimeoutExpired(f"podman ps {SECRET}", 15)
+        return runner["ps"].get(directory, ""), "", 0
+
+    monkeypatch.setattr(CommandRunner, "run_streaming", staticmethod(_run_streaming))
+    caplog.set_level(logging.DEBUG, logger=dm_module.__name__)
+
+    manager = DeploymentManager(True, secret_values=[SECRET])
+    found = manager.foreign_project_containers(link)
+
+    assert found == [("old-chatbot", "nr-override")]
+    assert len(runner["calls"]) == 2, runner["calls"]
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert warnings == [
+        f"Could not list the containers of {link}: "
+        "Command 'podman ps [REDACTED]' timed out after 15 seconds"
     ]
 
 
@@ -400,8 +472,13 @@ def test_delete_goes_on_when_no_container_is_in_another_project(
             FileNotFoundError(f"No such file: docker {SECRET}"),
             ": No such file: docker [REDACTED]",
         ),
+        (
+            None,
+            subprocess.TimeoutExpired(f"docker ps {SECRET}", 15),
+            ": Command 'docker ps [REDACTED]' timed out after 15 seconds",
+        ),
     ],
-    ids=["exit-code", "exception"],
+    ids=["exit-code", "exception", "time-limit"],
 )
 def test_a_failed_lookup_warns_and_delete_goes_on(
     archi_dir, runner, caplog, ps_result, ps_error, warning

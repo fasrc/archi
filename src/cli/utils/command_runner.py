@@ -11,6 +11,16 @@ from src.utils.logging import get_logger
 logger = get_logger(__name__)
 
 
+def _stop(process: subprocess.Popen, grace: float = 5.0) -> None:
+    """Terminate ``process``; kill it if it has not ended after ``grace`` seconds."""
+    process.terminate()
+    try:
+        process.wait(timeout=grace)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+
+
 class CommandRunner:
     """Centralized command execution utility"""
 
@@ -53,6 +63,7 @@ class CommandRunner:
         *,
         redact: Iterable[str] = (),
         raw_stdout: bool = False,
+        timeout: float | None = None,
     ) -> Tuple[str, str, int]:
         """Run command with real-time output streaming and proper exit code handling
 
@@ -62,6 +73,11 @@ class CommandRunner:
         not masked, for a caller that uses it only as a command argument (issue
         #872); the log lines and the returned stderr are still masked. Never log
         or print that raw stdout.
+
+        With ``timeout`` (seconds), a command that has not ended in time is
+        stopped (terminate, then kill after 5 s) and ``subprocess.TimeoutExpired``
+        is raised, with each value of ``redact`` masked in its command (issue
+        #905). With ``None`` the call waits until the command ends.
         """
         redact = secret_values_to_mask(redact)
         posix = os.name == "posix"
@@ -110,19 +126,23 @@ class CommandRunner:
 
         # Wait for command to finish
         try:
-            exit_code = process.wait()
+            exit_code = process.wait(timeout=timeout)
             stdout_thread.join(timeout=5.0)  # Add timeout to prevent hanging
             stderr_thread.join(timeout=5.0)
 
+        except subprocess.TimeoutExpired:
+            logger.debug(f"Command did not end in {timeout} s; stopping it")
+            _stop(process)
+            stdout_thread.join(timeout=1.0)
+            stderr_thread.join(timeout=1.0)
+            # The error of wait() holds the raw command: raise a masked one.
+            raise subprocess.TimeoutExpired(
+                mask_secret_values(command_str, redact), timeout
+            ) from None
+
         except KeyboardInterrupt:
             logger.info("Command interrupted by user")
-            process.terminate()
-            try:
-                process.wait(timeout=5.0)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait()
-
+            _stop(process)
             stdout_thread.join(timeout=1.0)
             stderr_thread.join(timeout=1.0)
             raise

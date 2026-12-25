@@ -1,0 +1,138 @@
+"""``CommandRunner.run_streaming`` can stop a command at a time limit (issue #905).
+
+The #902 foreign-container lookup runs ``docker ps`` (or ``podman ps``). An
+engine that accepts the connection but never answers made that call wait with
+no limit, so ``archi create --force`` waited with no message. With ``timeout``
+(seconds), ``run_streaming`` stops a command that has not ended in time
+(terminate, then kill after 5 s) and raises ``subprocess.TimeoutExpired``.
+With no ``timeout`` it waits until the command ends, as before.
+"""
+
+import io
+import subprocess
+import sys
+import time
+
+import pytest
+
+from src.cli.utils import command_runner
+from src.cli.utils.command_runner import CommandRunner
+
+SECRET = "s3cr3t-value-0123"
+# One process, no child: terminate stops it and closes its pipes.
+SLEEP = f"{sys.executable} -c 'import time; time.sleep(30)'"
+
+
+@pytest.fixture
+def started(monkeypatch):
+    """Record each process that run_streaming starts."""
+    processes = []
+
+    class _Recording(subprocess.Popen):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            processes.append(self)
+
+    monkeypatch.setattr(command_runner.subprocess, "Popen", _Recording)
+    return processes
+
+
+class _FakeProcess:
+    """A process with no output that records each call made on it.
+
+    ``wait`` with a time limit times out until ``kill``, as for a process
+    that ignores terminate. ``interrupt`` makes the first ``wait`` raise
+    ``KeyboardInterrupt``.
+    """
+
+    interrupt = False
+    instances = []
+
+    def __init__(self, *args, **kwargs):
+        self.stdout = io.StringIO("")
+        self.stderr = io.StringIO("")
+        self.calls = []
+        self.killed = False
+        _FakeProcess.instances.append(self)
+
+    def wait(self, timeout=None):
+        self.calls.append(("wait", timeout))
+        if self.interrupt and len(self.calls) == 1:
+            raise KeyboardInterrupt
+        if self.killed or timeout is None or self.interrupt:
+            return -9
+        raise subprocess.TimeoutExpired("fake", timeout)
+
+    def terminate(self):
+        self.calls.append(("terminate",))
+
+    def kill(self):
+        self.calls.append(("kill",))
+        self.killed = True
+
+
+@pytest.fixture
+def fake_process(monkeypatch):
+    _FakeProcess.instances = []
+    _FakeProcess.interrupt = False
+    monkeypatch.setattr(command_runner.subprocess, "Popen", _FakeProcess)
+    return _FakeProcess
+
+
+def test_a_command_that_outlives_the_limit_is_stopped_and_raises(started):
+    begin = time.monotonic()
+
+    with pytest.raises(subprocess.TimeoutExpired) as error:
+        CommandRunner.run_streaming(SLEEP, timeout=0.5)
+
+    assert time.monotonic() - begin < 10
+    assert error.value.timeout == 0.5
+    assert len(started) == 1
+    # The process is stopped: no child stays alive.
+    assert started[0].poll() is not None
+
+
+def test_the_time_limit_error_masks_the_secret_values(started):
+    with pytest.raises(subprocess.TimeoutExpired) as error:
+        CommandRunner.run_streaming(f"{SLEEP} {SECRET}", redact=[SECRET], timeout=0.5)
+
+    assert SECRET not in str(error.value)
+    assert str(error.value) == (
+        f"Command '{SLEEP} [REDACTED]' timed out after 0.5 seconds"
+    )
+    # The error of Popen.wait holds the raw command: it is not chained.
+    assert error.value.__suppress_context__
+
+
+def test_a_process_that_ignores_terminate_is_killed(fake_process):
+    with pytest.raises(subprocess.TimeoutExpired):
+        CommandRunner.run_streaming("docker ps -a", timeout=15)
+
+    assert fake_process.instances[0].calls == [
+        ("wait", 15),
+        ("terminate",),
+        ("wait", 5.0),
+        ("kill",),
+        ("wait", None),
+    ]
+
+
+def test_an_interrupt_still_stops_the_process(fake_process):
+    fake_process.interrupt = True
+
+    with pytest.raises(KeyboardInterrupt):
+        CommandRunner.run_streaming("docker compose up")
+
+    assert fake_process.instances[0].calls == [
+        ("wait", None),
+        ("terminate",),
+        ("wait", 5.0),
+    ]
+
+
+def test_a_command_that_ends_in_time_returns_its_output():
+    assert CommandRunner.run_streaming("echo ok", timeout=10) == ("ok\n", "", 0)
+
+
+def test_with_no_time_limit_the_call_is_unchanged():
+    assert CommandRunner.run_streaming("echo ok") == ("ok\n", "", 0)

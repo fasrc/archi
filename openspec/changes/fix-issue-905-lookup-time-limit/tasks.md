@@ -54,7 +54,7 @@
 
 ## 1. Give the foreign-container lookup a time limit
 
-- [ ] 1.1 Red then green for the time limit, in ONE commit (design D1-D4). Check the SHA-256
+- [x] 1.1 Red then green for the time limit, in ONE commit (design D1-D4). Check the SHA-256
       sums of both patches against "Measured" in `design.md`. Call them `<A>` =
       `openspec/changes/fix-issue-905-lookup-time-limit/patches/A-tests.diff` and `<B>` =
       `openspec/changes/fix-issue-905-lookup-time-limit/patches/B-lookup-time-limit.diff`.
