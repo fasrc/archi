@@ -150,4 +150,6 @@
       `test_the_time_limit_error_masks_a_value_that_shell_quoting_changes` and
       `test_a_timed_out_lookup_masks_a_secret_value_with_an_apostrophe` (real runner, a stub
       `docker` that does not answer, limit 0.3 s): `2 failed`.
+      Then the joined command is masked too, for a value with a space that spans two
+      arguments (`test_a_value_across_arguments_is_masked_with_a_quoted_one`, red `1 failed`).
 

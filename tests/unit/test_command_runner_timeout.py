@@ -125,6 +125,23 @@ def test_the_time_limit_error_masks_a_value_that_shell_quoting_changes(started):
     assert "/srv/[REDACTED]/archi-alpha" in text
 
 
+def test_a_value_across_arguments_is_masked_with_a_quoted_one(started):
+    # One value is inside a quoted argument, and another one holds a space, so
+    # it spans two arguments. The per-argument mask alone missed the second.
+    quoted = "ab'cd-0123456789"
+    spaced = "word-one word-two"
+    path = shlex.quote(f"/srv/{quoted}/archi-alpha")
+
+    with pytest.raises(subprocess.TimeoutExpired) as error:
+        CommandRunner.run_streaming(
+            f"{SLEEP} {path} {spaced}", redact=[quoted, spaced], timeout=0.5
+        )
+
+    text = str(error.value)
+    assert "/srv/[REDACTED]/archi-alpha" in text
+    assert spaced not in text, text
+
+
 def test_a_process_that_ignores_terminate_is_killed(fake_process):
     with pytest.raises(subprocess.TimeoutExpired):
         CommandRunner.run_streaming("docker ps -a", timeout=15)

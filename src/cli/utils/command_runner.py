@@ -27,12 +27,14 @@ def _masked_command(command_str: str, command_list: list[str], redact) -> str:
     Each argument is masked, then the command is quoted again: shell quoting
     can change a value in ``command_str`` (``shlex.quote`` writes an apostrophe
     as ``'"'"'``), so a mask of that string can miss it (Codex review of PR
-    #908). If no argument holds a value, the masked string is returned as is.
+    #908). The joined command is masked too, for a value that holds a space
+    and so spans two arguments. If no argument holds a value, the masked
+    string is returned as is.
     """
     masked = [mask_secret_values(arg, redact) for arg in command_list]
     if masked == command_list or os.name != "posix":
         return mask_secret_values(command_str, redact)
-    return shlex.join(masked)
+    return mask_secret_values(shlex.join(masked), redact)
 
 
 class CommandRunner:
