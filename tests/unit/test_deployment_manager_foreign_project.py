@@ -535,6 +535,35 @@ def test_a_failed_lookup_masks_a_secret_value_in_the_directory(
     assert not any(SECRET in r.getMessage() for r in caplog.records)
 
 
+def test_a_timed_out_lookup_masks_a_secret_value_with_an_apostrophe(
+    tmp_path, monkeypatch, caplog
+):
+    # Codex review of PR #908, round 2: the real runner, a `docker` that does
+    # not answer, and a secret value with an apostrophe in the directory. The
+    # command quotes the directory, so the value was in the WARNING as
+    # ab'"'"'cd, which a reader can turn back into the value.
+    secret = "ab'cd-0123456789"
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "docker").write_text("#!/bin/sh\nexec sleep 30\n")
+    (bin_dir / "docker").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setattr(dm_module, "LOOKUP_TIMEOUT_SECONDS", 0.3)
+    directory = _deployment(tmp_path.resolve() / secret / "archi-alpha")
+    caplog.set_level(logging.DEBUG, logger=dm_module.__name__)
+
+    found = DeploymentManager(secret_values=[secret]).foreign_project_containers(
+        directory
+    )
+
+    assert found == []
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1, warnings
+    assert "timed out after 0.3 seconds" in warnings[0], warnings
+    assert secret not in warnings[0]
+    assert "cd-0123456789" not in warnings[0], warnings
+
+
 def test_delete_of_a_missing_directory_runs_no_lookup(archi_dir, runner):
     DeploymentManager().delete_deployment("alpha")
 

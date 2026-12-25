@@ -21,6 +21,20 @@ def _stop(process: subprocess.Popen, grace: float = 5.0) -> None:
         process.wait()
 
 
+def _masked_command(command_str: str, command_list: list[str], redact) -> str:
+    """Return ``command_str`` for a log or an error, each ``redact`` value masked.
+
+    Each argument is masked, then the command is quoted again: shell quoting
+    can change a value in ``command_str`` (``shlex.quote`` writes an apostrophe
+    as ``'"'"'``), so a mask of that string can miss it (Codex review of PR
+    #908). If no argument holds a value, the masked string is returned as is.
+    """
+    masked = [mask_secret_values(arg, redact) for arg in command_list]
+    if masked == command_list or os.name != "posix":
+        return mask_secret_values(command_str, redact)
+    return shlex.join(masked)
+
+
 class CommandRunner:
     """Centralized command execution utility"""
 
@@ -85,7 +99,8 @@ class CommandRunner:
         posix = os.name == "posix"
         command_list = shlex.split(command_str, posix=posix)
 
-        logger.debug(f"Executing command: {mask_secret_values(command_str, redact)}")
+        masked_command = _masked_command(command_str, command_list, redact)
+        logger.debug(f"Executing command: {masked_command}")
 
         process = subprocess.Popen(
             command_list,
@@ -142,9 +157,7 @@ class CommandRunner:
             stdout_thread.join(timeout=1.0)
             stderr_thread.join(timeout=1.0)
             # The error of wait() holds the raw command: raise a masked one.
-            raise subprocess.TimeoutExpired(
-                mask_secret_values(command_str, redact), timeout
-            ) from None
+            raise subprocess.TimeoutExpired(masked_command, timeout) from None
 
         except KeyboardInterrupt:
             logger.info("Command interrupted by user")

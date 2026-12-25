@@ -10,6 +10,7 @@ With no ``timeout`` it waits until the command ends, as before.
 
 import io
 import os
+import shlex
 import signal
 import subprocess
 import sys
@@ -102,11 +103,26 @@ def test_the_time_limit_error_masks_the_secret_values(started):
         CommandRunner.run_streaming(f"{SLEEP} {SECRET}", redact=[SECRET], timeout=0.5)
 
     assert SECRET not in str(error.value)
-    assert str(error.value) == (
-        f"Command '{SLEEP} [REDACTED]' timed out after 0.5 seconds"
-    )
+    # Each argument is masked, then the command is quoted again.
+    masked = shlex.join(shlex.split(SLEEP) + ["[REDACTED]"])
+    assert str(error.value) == f"Command '{masked}' timed out after 0.5 seconds"
     # The error of Popen.wait holds the raw command: it is not chained.
     assert error.value.__suppress_context__
+
+
+def test_the_time_limit_error_masks_a_value_that_shell_quoting_changes(started):
+    # Codex review of PR #908, round 2: shlex.quote writes an apostrophe as
+    # '"'"', so a mask of the quoted command string missed the value.
+    secret = "ab'cd-0123456789"
+    path = shlex.quote(f"/srv/{secret}/archi-alpha")
+
+    with pytest.raises(subprocess.TimeoutExpired) as error:
+        CommandRunner.run_streaming(f"{SLEEP} {path}", redact=[secret], timeout=0.5)
+
+    text = str(error.value)
+    assert secret not in text
+    assert secret.replace("'", "'\"'\"'") not in text
+    assert "/srv/[REDACTED]/archi-alpha" in text
 
 
 def test_a_process_that_ignores_terminate_is_killed(fake_process):

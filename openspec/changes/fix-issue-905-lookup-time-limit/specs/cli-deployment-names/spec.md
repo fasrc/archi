@@ -25,6 +25,10 @@ Each foreign-container lookup (the `docker ps -a` or `podman ps -a` command that
 - **WHEN** the process does not end in the time limit and does not end in the 5 seconds after `terminate`
 - **THEN** `run_streaming` calls `kill`, waits for the process, and raises `subprocess.TimeoutExpired`
 
+#### Scenario: a value that shell quoting changes is masked in the error
+- **WHEN** a secret value holds an apostrophe, the command holds it inside a `shlex.quote`d argument, and the command does not end in the time limit
+- **THEN** the error text holds neither the value nor its quoted form `'"'"'`; each argument is masked, then the command is quoted again
+
 #### Scenario: a child that holds the pipes does not keep the CLI open
 - **WHEN** the command starts a child that keeps its stdout and stderr open, and the command does not end in the time limit
 - **THEN** `run_streaming` raises `subprocess.TimeoutExpired`, and the Python process can exit at once after that

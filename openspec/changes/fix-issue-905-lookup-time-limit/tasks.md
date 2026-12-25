@@ -143,3 +143,11 @@
       whole message. Red first: `test_a_child_that_holds_the_pipes_does_not_keep_python_open`
       (Python did not exit in 30 s) and `test_a_failed_lookup_masks_a_secret_value_in_the_directory`
       (2 failed, the raw path in the WARNING).
+- [x] 3.2 Codex adversarial review, round 2, on `c9d998ea`: [medium] a secret value with an
+      apostrophe in the directory showed in the timeout WARNING as `ab'"'"'cd`, because the
+      mask ran on the shell-quoted command. `_masked_command` masks each parsed argument and
+      quotes the command again (error and DEBUG line). Red first:
+      `test_the_time_limit_error_masks_a_value_that_shell_quoting_changes` and
+      `test_a_timed_out_lookup_masks_a_secret_value_with_an_apostrophe` (real runner, a stub
+      `docker` that does not answer, limit 0.3 s): `2 failed`.
+
