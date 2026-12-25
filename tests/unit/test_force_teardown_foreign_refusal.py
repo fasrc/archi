@@ -80,7 +80,7 @@ def _flaky_engine(monkeypatch, failures):
     """Fail the first `failures` ps lookups, then answer FOREIGN; record each call."""
     calls: List[str] = []
 
-    def _run_streaming(command, cwd=None, *, redact=(), raw_stdout=False):
+    def _run_streaming(command, cwd=None, *, redact=(), raw_stdout=False, timeout=None):
         calls.append(command)
         if " ps -a " in command:
             if sum(" ps -a " in c for c in calls) <= failures:
