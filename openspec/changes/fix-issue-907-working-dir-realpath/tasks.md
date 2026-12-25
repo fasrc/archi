@@ -135,3 +135,99 @@
       7. Confirm the link: `gh pr view <number> --repo fasrc/archi --json closingIssuesReferences
          -q '.closingIssuesReferences[].number'` prints `907`. If it does not, fix the body
          with `gh pr edit` and check again.
+
+## 3. Close the post-PR findings F1-F3 (wrap-up, 2026-12-25)
+
+The post-PR check of head `25a62634` (3 finders, then 2 refuters for each finding; each
+refuter reproduced each finding with the real code) confirmed 3 defects. This box
+supersedes the D1 format and the D1 parser rule. Section 0 holds otherwise: no time limit,
+no `os.path.samefile`, fail-open, no other test file. There are no patches for this box:
+write the tests first, then the code. The box gives no pre-measured totals, so the STOP
+rule of section 0 applies only to a test that still fails after step 2. Scope of this box:
+`src/cli/managers/deployment_manager.py`, `tests/unit/test_deployment_manager_foreign_project.py`,
+`docs/docs/cli_reference.md` (the "Compose project names" note only), the
+"Risks / Trade-offs" section of `design.md`, `specs/cli-deployment-names/spec.md` of this
+change, and this `tasks.md`.
+
+- **F1 (medium).** `label_text` (`deployment_manager.py:82`) uses `decode("utf-8", "replace")`.
+  That gives ONE U+FFFD for a truncated sequence such as the bytes `\xe2\x82`, but Docker
+  and Docker Compose (Go) write one U+FFFD for EACH byte that is not UTF-8 (measured: the
+  directory `x\xe2\x82` gets a label with two U+FFFD). So the PR misses a container that
+  the #902 filter found, and `delete` runs `down` and removes the directory. The test fake
+  `engine_text` (test file `:74`) has the same defect, so the test at `:382` (one byte
+  `\xff`) can not see it.
+- **F2 (low; 4 of the 6 raw findings).** The format prints the raw label text, the code
+  splits at `\n`, and the text-mode `Popen` of `CommandRunner` turns `\r` and `\r\n` into
+  `\n`. So a CR or LF in a label splits a line. (a) A deployment path with CR or LF, or a
+  project label `nr\nx`, `nr\rx` or `nr\n`, hides a foreign container that #902 found.
+  (b) A label of another directory, such as `/tmp/x\nghost nr-ghost <deployment dir>`, adds
+  a container `ghost` that does not exist to the refusal. The "Risks" text "It can never
+  hide a container" in `design.md` is false.
+- **F3 (low).** `is_same_directory` (`:103`) catches only `OSError` and `ValueError`. On
+  Python 3.11, `os.path.realpath` recurses once for each symlink, so a label through a
+  chain of about 1100 symlinks raises `RecursionError`, and the lookup of each deployment
+  crashes. The spec says that a label on which `os.path.realpath` raises MUST NOT stop
+  the lookup.
+
+- [ ] 3.1 Red then green for F1-F3, in ONE commit, then push.
+      1. Red, in `tests/unit/test_deployment_manager_foreign_project.py` only:
+         a. Set `FORMAT` to
+            `'{{.Names}} {{json (.Label "com.docker.compose.project")}} {{json (.Label "com.docker.compose.project.working_dir")}}'`.
+            Docker 29.9.2 and podman 6.1.4 accept it (measured on the host, 2026-12-25:
+            `phoenix "media-composarr" "/home/..."`, and `""` for a missing label).
+         b. In `ps_output`, render `{{json (.Label "<key>")}}` as
+            `json.dumps(value, ensure_ascii=False)`, and keep the plain `{{.Label "<key>"}}`
+            replacement, so that the fake still renders the old format. Return the stdout
+            after the newline translation of the text-mode `Popen`: `\r\n` and `\r` become `\n`.
+         c. `engine_text(path)`: one U+FFFD for each byte that is not UTF-8:
+            `re.sub("[\udc80-\udcff]", "\ufffd", os.fsencode(path).decode("utf-8", "surrogateescape"))`.
+         d. New tests, with docker and podman where the file's other tests use both:
+            F1: a deployment directory whose name holds the bytes `x\xe2\x82` (skip if the
+            file system refuses it, as at `:382`) is found by its `engine_text` label, and
+            `label_text` of that path holds two U+FFFD.
+            F2a: a deployment directory whose name holds `\r`, and one whose name holds
+            `\n`, each find `("old-chatbot", "nr-override")`. The projects `nr\nx`, `nr\rx`
+            and `nr\n` are each found, and the returned project is exact.
+            F2b: the labels `/tmp/x{sep}ghost nr-ghost {directory}` for `sep` in `\n`, `\r`
+            and `\r\n` add no container.
+            F3: monkeypatch `os.path.realpath` in the module so that it raises
+            `RecursionError` for one label of another directory: the lookup still returns
+            the container of the deployment.
+         e. Change the cases of `test_a_lookup_line_splits_into_name_project_and_directory`
+            to the JSON field form.
+         Run the file. Record the failed count and the failure types. The format-text tests
+         and the F1, F2 and F3 tests must fail on the current code.
+      2. Green, in `src/cli/managers/deployment_manager.py`:
+         a. `CONTAINER_LOOKUP_FORMAT` = the new `FORMAT`.
+         b. `parse_container_line(line)`: the name ends at the first space. Then use
+            `json.JSONDecoder().raw_decode` for the project at the next index, require one
+            space, `raw_decode` the directory, and require the end of the line after it.
+            Each value must be a `str`, and the directory must start with `/`. A
+            `json.JSONDecodeError`, or any other shape, gives `None`. Update the docstring.
+         c. `label_text(path)`: the same rule as `engine_text` in step 1c. Update the
+            docstring.
+         d. `is_same_directory`: catch `(OSError, ValueError, RecursionError)`.
+         Run `black` 24.10.0 and `isort` 6.0.1 on the two edited Python files only, before
+         `git add`.
+      3. Docs: `docs/docs/cli_reference.md:119` gives the new listing command and says that
+         the project and the directory show as quoted JSON strings. Change nothing else.
+      4. `design.md` "Risks / Trade-offs": replace the two bullets "A newline or carriage
+         return in a label" and "A project label that holds `" /"`" with one bullet: the
+         lookup prints each label as a JSON string, so a CR, an LF or a `" /"` in a label
+         stays inside its field (post-PR finding F2, fixed). `spec.md`: change the format
+         text (requirement body and the scenario at `:13`) and the parse rule (the name
+         ends at the first space; the project and the directory are JSON strings; a line
+         that does not parse is skipped); add "or `RecursionError`" where a raised
+         `os.path.realpath` must not stop the lookup. Run
+         `openspec validate fix-issue-907-working-dir-realpath --strict`; it must pass.
+      5. Run the 6 files of the issue's Plan step 3 and each test file that imports
+         `deployment_manager`. All must pass.
+      6. Tick this box, and commit through the hook (message
+         `fix(cli): quote the lookup labels as json and match each non-utf-8 byte (#907)`).
+         `git status --porcelain` must print nothing.
+      7. Push: `git push origin fix/issue-907-working-dir-realpath`. Then add a section
+         "Post-PR findings F1-F3: fixed in `<sha>`" to the end of the PR body, with the red
+         and green totals, and keep the rest of the body:
+         `gh pr view 909 --repo fasrc/archi --json body -q .body > /tmp/pr-body-907.md`, edit
+         that file, then `gh pr edit 909 --repo fasrc/archi --body-file /tmp/pr-body-907.md`.
+         Confirm that `closingIssuesReferences` still prints `907`. Do not merge.
