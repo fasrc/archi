@@ -50,7 +50,7 @@
 
 ## 1. Find a foreign container by the real path of its working directory
 
-- [ ] 1.1 Red then green for the real-path lookup, in ONE commit (design D1-D5). Check the
+- [x] 1.1 Red then green for the real-path lookup, in ONE commit (design D1-D5). Check the
       SHA-256 sums of both patches against "Measured" in `design.md`. Call them `<A>` =
       `openspec/changes/fix-issue-907-working-dir-realpath/patches/A-tests.diff` and `<B>` =
       `openspec/changes/fix-issue-907-working-dir-realpath/patches/B-working-dir-realpath.diff`.

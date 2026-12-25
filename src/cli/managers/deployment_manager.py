@@ -18,7 +18,12 @@ logger = get_logger(__name__)
 # its real path.
 PROJECT_LABEL = "com.docker.compose.project"
 WORKING_DIR_LABEL = "com.docker.compose.project.working_dir"
-CONTAINER_PROJECT_FORMAT = '{{.Names}} {{.Label "%s"}}' % PROJECT_LABEL
+# Each line of the lookup: the name, the project, then the working directory.
+# The directory is last because it can hold spaces (issue #907).
+CONTAINER_LOOKUP_FORMAT = '{{.Names}} {{.Label "%s"}} {{.Label "%s"}}' % (
+    PROJECT_LABEL,
+    WORKING_DIR_LABEL,
+)
 
 
 class DeploymentError(Exception):
@@ -38,25 +43,65 @@ class ForeignProjectError(DeploymentError):
     """
 
 
-def lookup_directories(deployment_dir: Path) -> list[str]:
-    """Return the working directories to look up for ``deployment_dir`` (issue #902).
+def container_lookup_command(tool: str) -> str:
+    """Return the ``ps`` command that lists each container that compose made.
 
-    Docker Compose labels a container with the directory as given;
-    podman-compose 1.4.0 with its real path. So: the absolute path, then the
-    real path if it differs.
+    The filter names the working-directory label with no value, so it matches
+    each container that has the label, whatever the directory (issue #907).
+    Each line of the output is the name, the project and the directory.
     """
-    directories = [str(deployment_dir.absolute())]
-    real_path = os.path.realpath(deployment_dir)
-    if real_path not in directories:
-        directories.append(real_path)
-    return directories
-
-
-def container_lookup_command(tool: str, directory: str) -> str:
-    """Return the ``ps`` command for the containers made from ``directory``."""
-    label = shlex.quote(f"label={WORKING_DIR_LABEL}={directory}")
-    format_ = shlex.quote(CONTAINER_PROJECT_FORMAT)
+    label = shlex.quote(f"label={WORKING_DIR_LABEL}")
+    format_ = shlex.quote(CONTAINER_LOOKUP_FORMAT)
     return f"{tool} ps -a --filter {label} --format {format_}"
+
+
+def parse_container_line(line: str) -> tuple[str, str, str] | None:
+    """Return ``(name, project, directory)`` of one lookup line, or ``None``.
+
+    The name ends at the first space: a container name has no space. The
+    directory starts at the next " /": compose writes an absolute directory,
+    and the directory can hold spaces. The text between is the project, which
+    can be empty or hold a space (podman-compose 1.4.0 keeps a ``-p`` value
+    as given). The line is not stripped, so a directory keeps a trailing
+    space (a legacy directory such as ``archi-alpha ``). A line with no name
+    or with no absolute directory gives ``None`` (issue #907).
+    """
+    name, _, rest = line.partition(" ")
+    project, slash, tail = rest.partition(" /")
+    if not name or not slash:
+        return None
+    return name, project, "/" + tail
+
+
+def label_text(path: str) -> str:
+    """Return ``path`` as a container engine stores it in a label.
+
+    Docker 29.9.2 stores and prints each byte of a path that is not UTF-8 as
+    U+FFFD, in a label and in a ``ps`` filter value alike (issue #907).
+    """
+    return os.fsencode(path).decode("utf-8", "replace")
+
+
+def is_same_directory(
+    label_directory: str, deployment_dir: Path, real_path: str
+) -> bool:
+    """Return True if ``label_directory`` names the deployment directory.
+
+    ``real_path`` is ``os.path.realpath(deployment_dir)``. The label matches
+    if it is the absolute path or the real path as an engine stores it (the
+    values that the #902 filters matched, also for a path that is not
+    UTF-8), or if its own real path is ``real_path``: a symlink gives the
+    same directory another spelling (issue #907). A label that
+    ``os.path.realpath`` refuses (for example one that holds a NUL) does not
+    match, so that one odd container does not stop the lookup.
+    """
+    exact = (label_text(str(deployment_dir.absolute())), label_text(real_path))
+    if label_directory in exact:
+        return True
+    try:
+        return os.path.realpath(label_directory) == real_path
+    except (OSError, ValueError):
+        return False
 
 
 def foreign_containers_message(
@@ -73,10 +118,7 @@ def foreign_containers_message(
     """
     project = normalize_project_name(deployment_dir.name)
     tool = "podman" if use_podman else "docker"
-    commands = " and ".join(
-        container_lookup_command(tool, directory)
-        for directory in lookup_directories(deployment_dir)
-    )
+    command = container_lookup_command(tool)
     lines = [
         f"Refusing to {action}: compose made these containers from "
         f"{deployment_dir} in another compose project than '{project}':"
@@ -85,7 +127,9 @@ def foreign_containers_message(
     lines.append(
         f"archi runs compose with -p {project}, so compose down can leave these "
         "containers running. Nothing was stopped or removed. List the containers "
-        f"with: {commands} . Make sure that each container belongs to this "
+        f"with: {command} . Each line shows a container, its project and the "
+        "directory that compose made it from; a symlink can give the same "
+        "directory another path. Make sure that each container belongs to this "
         f"deployment, remove it with '{tool} rm -f <name>', then run the command "
         "again. See 'Compose project names' in the CLI reference."
     )
@@ -142,11 +186,14 @@ class DeploymentManager:
         An older archi did not pass ``-p``, so an override (for example
         ``COMPOSE_PROJECT_NAME``) could put the containers of the deployment in
         another project, which ``compose down -p <project>`` does not find
-        (issue #902). This lists the containers whose working-directory label
-        is the absolute path of ``deployment_dir`` or, if it differs, its real
-        path (podman-compose writes the real path), and returns each one whose
-        project label is not ``normalize_project_name(deployment_dir.name)``.
-        A lookup that fails gives a masked WARNING and no containers.
+        (issue #902). One ``ps`` lists each container that has a
+        working-directory label (issue #907). A container is of the deployment
+        if the real path of its label is the real path of ``deployment_dir``:
+        Docker Compose writes the directory as it was given, so a container
+        made through a symlink has another spelling of the same directory.
+        This returns each such container whose project label is not
+        ``normalize_project_name(deployment_dir.name)``. A lookup that fails
+        gives a masked WARNING and no containers.
 
         The ``ps`` output is read raw (as in ``_image_ids``, issue #872): a
         masked label would differ from the project and refuse the
@@ -155,29 +202,38 @@ class DeploymentManager:
         """
         project = normalize_project_name(deployment_dir.name)
         tool = "podman" if self.use_podman else "docker"
+        command = container_lookup_command(tool)
+        try:
+            stdout, stderr, exit_code = self._run_streaming(
+                command, cwd=deployment_dir, raw_stdout=True
+            )
+        except Exception as e:
+            logger.warning(
+                f"Could not list the containers of {deployment_dir}: "
+                f"{self._mask(str(e))}"
+            )
+            return []
+        if exit_code != 0:
+            logger.warning(
+                f"Could not list the containers of {deployment_dir} "
+                f"(exit code {exit_code}): {stderr.strip()}"
+            )
+            return []
+        real_path = os.path.realpath(deployment_dir)
         found = []
-        for directory in lookup_directories(deployment_dir):
-            command = container_lookup_command(tool, directory)
-            try:
-                stdout, stderr, exit_code = self._run_streaming(
-                    command, cwd=deployment_dir, raw_stdout=True
-                )
-            except Exception as e:
-                logger.warning(
-                    f"Could not list the containers of {directory}: "
-                    f"{self._mask(str(e))}"
-                )
+        # Only a newline ends a line: str.splitlines() also splits at U+2028
+        # and other characters that a directory label can hold.
+        for line in stdout.split("\n"):
+            fields = parse_container_line(line)
+            if fields is None:
                 continue
-            if exit_code != 0:
-                logger.warning(
-                    f"Could not list the containers of {directory} "
-                    f"(exit code {exit_code}): {stderr.strip()}"
-                )
-                continue
-            for line in stdout.splitlines():
-                name, _, other = line.strip().partition(" ")
-                if name and other != project and (name, other) not in found:
-                    found.append((name, other))
+            name, other, directory = fields
+            if (
+                other != project
+                and is_same_directory(directory, deployment_dir, real_path)
+                and (name, other) not in found
+            ):
+                found.append((name, other))
         return found
 
     def _mask(self, text: str) -> str:
