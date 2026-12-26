@@ -91,6 +91,7 @@ def _flaky_engine(monkeypatch, failures, directory):
         raw_stdout=False,
         encoding=None,
         log_stdout=True,
+        timeout=None,
     ):
         calls.append(command)
         if " ps -a " in command:

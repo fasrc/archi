@@ -44,6 +44,7 @@ def commands(monkeypatch):
         raw_stdout=False,
         encoding=None,
         log_stdout=True,
+        timeout=None,
     ):
         calls.append(command)
         return "", "", 0

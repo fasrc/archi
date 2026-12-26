@@ -27,6 +27,7 @@ import logging
 import os
 import re
 import shlex
+import subprocess
 
 import click
 import pytest
@@ -153,9 +154,16 @@ def runner(monkeypatch):
     ``ps`` maps a working directory to the ``name project`` lines of its
     containers (default: no container), which ``ps_output`` prints as the
     engine does; ``ps_result`` or ``ps_error`` makes each lookup fail. Each
-    compose command succeeds with no output.
+    compose command succeeds with no output. ``timeouts`` records the
+    ``timeout`` of each command, in the order of ``calls`` (issue #905).
     """
-    state = {"calls": [], "ps": {}, "ps_result": None, "ps_error": None}
+    state = {
+        "calls": [],
+        "timeouts": [],
+        "ps": {},
+        "ps_result": None,
+        "ps_error": None,
+    }
 
     def _run_streaming(
         command,
@@ -165,8 +173,10 @@ def runner(monkeypatch):
         raw_stdout=False,
         encoding=None,
         log_stdout=True,
+        timeout=None,
     ):
         state["calls"].append(command)
+        state["timeouts"].append(timeout)
         if " ps -a " in command:
             if state["ps_error"] is not None:
                 raise state["ps_error"]
@@ -475,6 +485,63 @@ def test_a_failed_lookup_warns_once_and_finds_no_container(
     ]
 
 
+def test_a_timed_out_lookup_warns_once_and_finds_no_container(
+    tmp_path, archi_dir, runner, caplog
+):
+    # As the failed lookup above, with the error of the time limit (#905).
+    # There is one lookup (issue #907), so no second lookup can find the
+    # container: the fail-open policy of #902 gives no container.
+    target = _deployment(tmp_path.resolve() / "elsewhere" / "archi-real")
+    link = archi_dir / "archi-alpha"
+    link.symlink_to(target, target_is_directory=True)
+    runner["ps"][str(target)] = FOREIGN
+    runner["ps_error"] = subprocess.TimeoutExpired(f"podman ps {SECRET}", 15)
+    caplog.set_level(logging.DEBUG, logger=dm_module.__name__)
+
+    manager = DeploymentManager(True, secret_values=[SECRET])
+    found = manager.foreign_project_containers(link)
+
+    assert found == []
+    assert runner["calls"] == [lookup_command("podman")]
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert warnings == [
+        f"Could not list the containers of {link}: "
+        "Command 'podman ps [REDACTED]' timed out after 15 seconds"
+    ]
+
+
+def test_the_lookup_has_a_time_limit_of_15_seconds(tmp_path, archi_dir, runner):
+    # An engine that accepts the connection but never answers made the lookup
+    # wait forever (issue #905). The one lookup (issue #907), also of a
+    # symlinked directory, has the time limit.
+    target = _deployment(tmp_path.resolve() / "elsewhere" / "archi-real")
+    link = archi_dir / "archi-alpha"
+    link.symlink_to(target, target_is_directory=True)
+
+    DeploymentManager().foreign_project_containers(link)
+
+    assert dm_module.LOOKUP_TIMEOUT_SECONDS == 15
+    assert runner["calls"] == [lookup_command("docker")]
+    assert runner["timeouts"] == [dm_module.LOOKUP_TIMEOUT_SECONDS]
+
+
+def test_delete_gives_the_time_limit_to_the_lookup_only(archi_dir, runner):
+    # The compose commands after the lookup keep no time limit (issue #905,
+    # out of scope): a slow but working `compose down` must not be stopped.
+    directory = _deployment(archi_dir / "archi-alpha")
+
+    DeploymentManager().delete_deployment(
+        "alpha", remove_images=True, remove_files=True
+    )
+
+    compose = f"docker compose -f {directory / 'compose.yaml'} -p archi-alpha"
+    assert list(zip(runner["calls"], runner["timeouts"])) == [
+        (lookup_command("docker"), dm_module.LOOKUP_TIMEOUT_SECONDS),
+        (f"{compose} images -q", None),
+        (f"{compose} down", None),
+    ]
+
+
 def test_the_project_is_the_normalized_directory_name(archi_dir, runner):
     # Compose normalizes the directory name archi-Alpha to the project
     # archi-alpha, so these containers belong to the deployment.
@@ -629,8 +696,13 @@ def test_delete_goes_on_when_no_container_is_in_another_project(
             FileNotFoundError(f"No such file: docker {SECRET}"),
             ": No such file: docker [REDACTED]",
         ),
+        (
+            None,
+            subprocess.TimeoutExpired(f"docker ps {SECRET}", 15),
+            ": Command 'docker ps [REDACTED]' timed out after 15 seconds",
+        ),
     ],
-    ids=["exit-code", "exception"],
+    ids=["exit-code", "exception", "time-limit"],
 )
 def test_a_failed_lookup_warns_and_delete_goes_on(
     archi_dir, runner, caplog, ps_result, ps_error, warning
@@ -649,6 +721,71 @@ def test_a_failed_lookup_warns_and_delete_goes_on(
     warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
     assert warnings == [f"Could not list the containers of {directory}{warning}"]
     assert not any(SECRET in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.parametrize(
+    ("ps_result", "ps_error", "warning"),
+    [
+        (("", "Cannot connect\n", 1), None, " (exit code 1): Cannot connect"),
+        (
+            None,
+            subprocess.TimeoutExpired("docker ps", 15),
+            ": Command 'docker ps' timed out after 15 seconds",
+        ),
+    ],
+    ids=["exit-code", "time-limit"],
+)
+def test_a_failed_lookup_masks_a_secret_value_in_the_directory(
+    tmp_path, runner, caplog, ps_result, ps_error, warning
+):
+    # Codex review of PR #908: the WARNING masked the error text but not the
+    # directory, so a secret value in the path showed (issue #905 masks each
+    # WARNING with the deployment's secret values).
+    directory = _deployment(tmp_path.resolve() / SECRET / "archi-alpha")
+    runner["ps_result"] = ps_result
+    runner["ps_error"] = ps_error
+    caplog.set_level(logging.DEBUG, logger=dm_module.__name__)
+
+    found = DeploymentManager(secret_values=[SECRET]).foreign_project_containers(
+        directory
+    )
+
+    assert found == []
+    masked = str(directory).replace(SECRET, "[REDACTED]")
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert warnings == [f"Could not list the containers of {masked}{warning}"] * len(
+        runner["calls"]
+    )
+    assert not any(SECRET in r.getMessage() for r in caplog.records)
+
+
+def test_a_timed_out_lookup_masks_a_secret_value_with_an_apostrophe(
+    tmp_path, monkeypatch, caplog
+):
+    # Codex review of PR #908, round 2: the real runner, a `docker` that does
+    # not answer, and a secret value with an apostrophe in the directory. The
+    # command quotes the directory, so the value was in the WARNING as
+    # ab'"'"'cd, which a reader can turn back into the value.
+    secret = "ab'cd-0123456789"
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "docker").write_text("#!/bin/sh\nexec sleep 30\n")
+    (bin_dir / "docker").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setattr(dm_module, "LOOKUP_TIMEOUT_SECONDS", 0.3)
+    directory = _deployment(tmp_path.resolve() / secret / "archi-alpha")
+    caplog.set_level(logging.DEBUG, logger=dm_module.__name__)
+
+    found = DeploymentManager(secret_values=[secret]).foreign_project_containers(
+        directory
+    )
+
+    assert found == []
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1, warnings
+    assert "timed out after 0.3 seconds" in warnings[0], warnings
+    assert secret not in warnings[0]
+    assert "cd-0123456789" not in warnings[0], warnings
 
 
 def test_delete_of_a_missing_directory_runs_no_lookup(archi_dir, runner):

@@ -11,6 +11,32 @@ from src.utils.logging import get_logger
 logger = get_logger(__name__)
 
 
+def _stop(process: subprocess.Popen, grace: float = 5.0) -> None:
+    """Terminate ``process``; kill it if it has not ended after ``grace`` seconds."""
+    process.terminate()
+    try:
+        process.wait(timeout=grace)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+
+
+def _masked_command(command_str: str, command_list: list[str], redact) -> str:
+    """Return ``command_str`` for a log or an error, each ``redact`` value masked.
+
+    Each argument is masked, then the command is quoted again: shell quoting
+    can change a value in ``command_str`` (``shlex.quote`` writes an apostrophe
+    as ``'"'"'``), so a mask of that string can miss it (Codex review of PR
+    #908). The joined command is masked too, for a value that holds a space
+    and so spans two arguments. If no argument holds a value, the masked
+    string is returned as is.
+    """
+    masked = [mask_secret_values(arg, redact) for arg in command_list]
+    if masked == command_list or os.name != "posix":
+        return mask_secret_values(command_str, redact)
+    return mask_secret_values(shlex.join(masked), redact)
+
+
 class CommandRunner:
     """Centralized command execution utility"""
 
@@ -55,6 +81,7 @@ class CommandRunner:
         raw_stdout: bool = False,
         encoding: str | None = None,
         log_stdout: bool = True,
+        timeout: float | None = None,
     ) -> Tuple[str, str, int]:
         """Run command with real-time output streaming and proper exit code handling
 
@@ -72,13 +99,21 @@ class CommandRunner:
         With ``log_stdout=False`` the stdout lines are not logged, for output
         that a mask of each line can not cover (issue #910); stderr is still
         logged, masked.
+
+        With ``timeout`` (seconds), a command that has not ended in time is
+        stopped (terminate, then kill after 5 s) and ``subprocess.TimeoutExpired``
+        is raised, with each value of ``redact`` masked in its command (issue
+        #905). A child of the command that holds its output open does not keep
+        Python open after that. With ``None`` the call waits until the command
+        ends.
         """
         redact = secret_values_to_mask(redact)
         posix = os.name == "posix"
         decoding = {"encoding": encoding, "errors": "replace"} if encoding else {}
         command_list = shlex.split(command_str, posix=posix)
 
-        logger.debug(f"Executing command: {mask_secret_values(command_str, redact)}")
+        masked_command = _masked_command(command_str, command_list, redact)
+        logger.debug(f"Executing command: {masked_command}")
 
         process = subprocess.Popen(
             command_list,
@@ -111,12 +146,18 @@ class CommandRunner:
             finally:
                 stream.close()
 
-        # Start threads for non-blocking reads
+        # Start threads for non-blocking reads. With a time limit they are
+        # daemon threads: a child of the stopped process can hold the pipes
+        # open, and a blocked reader must not keep Python open after the
+        # TimeoutExpired (Codex review of PR #908).
+        daemon = timeout is not None
         stdout_thread = threading.Thread(
-            target=_read_stream, args=(process.stdout, stdout_lines, "", log_stdout)
+            target=_read_stream,
+            args=(process.stdout, stdout_lines, "", log_stdout),
+            daemon=daemon,
         )
         stderr_thread = threading.Thread(
-            target=_read_stream, args=(process.stderr, stderr_lines, "")
+            target=_read_stream, args=(process.stderr, stderr_lines, ""), daemon=daemon
         )
 
         stdout_thread.start()
@@ -124,19 +165,21 @@ class CommandRunner:
 
         # Wait for command to finish
         try:
-            exit_code = process.wait()
+            exit_code = process.wait(timeout=timeout)
             stdout_thread.join(timeout=5.0)  # Add timeout to prevent hanging
             stderr_thread.join(timeout=5.0)
 
+        except subprocess.TimeoutExpired:
+            logger.debug(f"Command did not end in {timeout} s; stopping it")
+            _stop(process)
+            stdout_thread.join(timeout=1.0)
+            stderr_thread.join(timeout=1.0)
+            # The error of wait() holds the raw command: raise a masked one.
+            raise subprocess.TimeoutExpired(masked_command, timeout) from None
+
         except KeyboardInterrupt:
             logger.info("Command interrupted by user")
-            process.terminate()
-            try:
-                process.wait(timeout=5.0)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait()
-
+            _stop(process)
             stdout_thread.join(timeout=1.0)
             stderr_thread.join(timeout=1.0)
             raise

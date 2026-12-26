@@ -54,6 +54,7 @@ def _patch_runner(
         raw_stdout=False,
         encoding=None,
         log_stdout=True,
+        timeout=None,
     ):
         calls.append({"command": command, "redact": redact, "raw_stdout": raw_stdout})
         if command.endswith(" images -q"):
@@ -152,6 +153,7 @@ def test_manager_raw_stdout_keeps_stderr_masked(deployment_dir, monkeypatch):
         raw_stdout=False,
         encoding=None,
         log_stdout=True,
+        timeout=None,
     ):
         seen.append(raw_stdout)
         return f"out {SECRET}\n", f"err {SECRET}\n", 0
@@ -201,6 +203,7 @@ def _patch_compose(monkeypatch, *, images_exit_code=0, images_error=None):
         raw_stdout=False,
         encoding=None,
         log_stdout=True,
+        timeout=None,
     ):
         calls.append(command)
         stdout, stderr, exit_code = "", "", 0

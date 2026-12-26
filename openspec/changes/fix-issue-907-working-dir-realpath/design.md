@@ -77,6 +77,8 @@ The two PRs conflict in `deployment_manager.py`, `tests/unit/test_deployment_man
 
 With one lookup, the longest wait of the lookup is 15 seconds, not 30 for a symlinked directory.
 
+Applied on 2026-12-26, when `dev` (`e94de7b5`, PR #908 merged) was merged into this branch, as items 1-4 say. PR #908 also changed after `d2b21132`: each lookup WARNING masks the whole message, because the directory can hold a secret value. The one lookup of this change does the same. The renamed time-limit test is `test_the_lookup_has_a_time_limit_of_15_seconds`, and the new test is `test_a_timed_out_lookup_warns_once_and_finds_no_container`.
+
 ### D7. The spec delta uses ADDED and narrows the #902 and #905 requirements
 
 The #902 change is not archived, so its requirement is not in `openspec/specs/` and this delta cannot use `MODIFIED`. The ADDED requirement says that it replaces the lookup procedure (the two exact filters, "the other lookup MUST still run") and the scenario "a symlinked deployment directory is also looked up by its real path" of the #902 requirement, and the clauses "the other lookup MUST still run" and "both lookups run with `timeout=15`" and the scenario "a timed-out lookup of one path does not hide the other" of the requirement that `fix-issue-905-lookup-time-limit` adds, once that change is merged. `openspec validate` checks each change alone, so it does not see the overlap; whoever archives the changes merges them. No other change folder is edited here.

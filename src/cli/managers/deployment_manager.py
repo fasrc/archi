@@ -26,6 +26,10 @@ CONTAINER_LOOKUP_FORMAT = '{{.Names}} {{json (.Label "%s")}} {{json (.Label "%s"
     PROJECT_LABEL,
     WORKING_DIR_LABEL,
 )
+# The time limit of each container lookup, in seconds (issue #905). An engine
+# that accepts the connection but does not answer then gives a WARNING, as a
+# failed lookup does, and the command continues.
+LOOKUP_TIMEOUT_SECONDS = 15
 
 
 class DeploymentError(Exception):
@@ -178,13 +182,17 @@ class DeploymentManager:
         raw_stdout: bool = False,
         encoding: str | None = None,
         log_stdout: bool = True,
+        timeout: float | None = None,
     ) -> Tuple[str, str, int]:
         """Run a compose command and return its output with secret values masked.
 
         With ``raw_stdout=True`` the returned stdout is not masked, for use as a
         command argument only (issue #872); never log it. The log lines and the
         returned stderr are still masked. ``encoding`` and ``log_stdout`` go to
-        ``CommandRunner.run_streaming`` (issue #910).
+        ``CommandRunner.run_streaming`` (issue #910). With ``timeout``
+        (seconds), a command that has not ended in time is stopped and
+        ``subprocess.TimeoutExpired`` is raised (issue #905); with ``None``
+        there is no time limit.
         """
         stdout, stderr, exit_code = CommandRunner.run_streaming(
             command,
@@ -193,6 +201,7 @@ class DeploymentManager:
             raw_stdout=raw_stdout,
             encoding=encoding,
             log_stdout=log_stdout,
+            timeout=timeout,
         )
         return (
             stdout if raw_stdout else self._mask(stdout),
@@ -227,8 +236,10 @@ class DeploymentManager:
         Docker Compose writes the directory as it was given, so a container
         made through a symlink has another spelling of the same directory.
         This returns each such container whose project label is not
-        ``normalize_project_name(deployment_dir.name)``. A lookup that fails
-        gives a masked WARNING and no containers.
+        ``normalize_project_name(deployment_dir.name)``. A lookup that fails,
+        or that has not ended after
+        ``LOOKUP_TIMEOUT_SECONDS`` (issue #905), gives a masked WARNING and no
+        containers.
 
         The ``ps`` output is read raw (as in ``_image_ids``, issue #872): a
         masked label would differ from the project and refuse the
@@ -249,17 +260,21 @@ class DeploymentManager:
                 raw_stdout=True,
                 encoding="utf-8",
                 log_stdout=False,
+                timeout=LOOKUP_TIMEOUT_SECONDS,
             )
         except Exception as e:
+            # Mask the whole message: the directory can hold a secret value
+            # too (Codex review of PR #908).
             logger.warning(
-                f"Could not list the containers of {deployment_dir}: "
-                f"{self._mask(str(e))}"
+                self._mask(f"Could not list the containers of {deployment_dir}: {e}")
             )
             return []
         if exit_code != 0:
             logger.warning(
-                f"Could not list the containers of {deployment_dir} "
-                f"(exit code {exit_code}): {stderr.strip()}"
+                self._mask(
+                    f"Could not list the containers of {deployment_dir} "
+                    f"(exit code {exit_code}): {stderr.strip()}"
+                )
             )
             return []
         real_path = os.path.realpath(deployment_dir)
