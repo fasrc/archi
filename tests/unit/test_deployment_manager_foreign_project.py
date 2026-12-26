@@ -28,6 +28,7 @@ import os
 import re
 import shlex
 import subprocess
+from pathlib import PosixPath
 
 import click
 import pytest
@@ -757,6 +758,60 @@ def test_a_failed_lookup_masks_a_secret_value_in_the_directory(
         runner["calls"]
     )
     assert not any(SECRET in r.getMessage() for r in caplog.records)
+
+
+def test_a_lookup_that_can_not_start_masks_a_secret_value_with_a_backslash(
+    tmp_path, caplog
+):
+    # Codex review of PR #909: the deployment directory is gone when the
+    # lookup starts, so Popen raises FileNotFoundError. Its text shows the
+    # directory with repr(), which doubles each backslash, so the mask of
+    # the value did not find it and the WARNING showed ab\\cd-0123456789.
+    secret = "ab\\cd-0123456789"
+    directory = tmp_path.resolve() / secret / "archi-alpha"
+    caplog.set_level(logging.DEBUG, logger=dm_module.__name__)
+
+    found = DeploymentManager(secret_values=[secret]).foreign_project_containers(
+        directory
+    )
+
+    assert found == []
+    masked = str(directory).replace(secret, "[REDACTED]")
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert warnings == [
+        f"Could not list the containers of {masked}: "
+        f"[Errno 2] No such file or directory: {masked}"
+    ]
+    assert not any("cd-0123456789" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.parametrize(
+    ("error", "text"),
+    [
+        (FileNotFoundError(2, "No such file", PosixPath("/a\\b")), "/a\\b"),
+        (FileNotFoundError(2, "No such file", b"/a\\b"), "/a\\b"),
+        (FileNotFoundError(2, "No such file", "/a\\b"), "/a\\b"),
+        (OSError(9, "Bad file descriptor", 3), "3"),
+    ],
+    ids=["path", "bytes", "str", "int"],
+)
+def test_the_error_text_gives_the_file_name_as_it_is(error, text):
+    assert (
+        dm_module.error_text(error) == f"[Errno {error.errno}] {error.strerror}: {text}"
+    )
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        FileNotFoundError("No such file: docker"),
+        subprocess.TimeoutExpired("docker ps", 15),
+        ValueError("No closing quotation"),
+    ],
+    ids=["no-file-name", "time-limit", "other"],
+)
+def test_the_error_text_of_other_errors_is_their_text(error):
+    assert dm_module.error_text(error) == str(error)
 
 
 def test_a_timed_out_lookup_masks_a_secret_value_with_an_apostrophe(

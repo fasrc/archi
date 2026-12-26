@@ -253,4 +253,17 @@ change, and this `tasks.md`.
       record) and `test_the_runner_can_keep_stdout_out_of_the_log` (no keyword): `2 failed`.
       The other round-2 finding (a hung mount under an unrelated label) is the recorded
       trade-off of design "Risks / Trade-offs"; it is tracked in its own issue.
-
+- [x] 4.5 Merge of `dev` `e94de7b5` (PR #908, issue #905) as design D6 says: one lookup with
+      `timeout=LOOKUP_TIMEOUT_SECONDS`, the lookup WARNING masked whole, `timeout=None` in each
+      strict fake, the time-limit tests rewritten for one lookup, and
+      `test_a_timed_out_lookup_warns_once_and_finds_no_container`.
+- [x] 4.6 Codex adversarial review, round 1 of 2026-12-26, on the merge `509910ce`: [medium]
+      a lookup that can not start (the directory is gone) raised `FileNotFoundError`, whose
+      text shows the directory with `repr()`, so a secret value with a backslash was in the
+      WARNING with each backslash doubled. `error_text` gives the file name as it is, and the
+      mask finds the value. Red first:
+      `test_a_lookup_that_can_not_start_masks_a_secret_value_with_a_backslash` and 7
+      `error_text` cases: `8 failed`. The [high] finding of the same pass (a hung mount under
+      an unrelated label stalls the lookup after the `ps` time limit) is the recorded
+      trade-off of design "Risks / Trade-offs" and issue #911; the CLI reference now says
+      that the 15-second limit does not cover that step.

@@ -131,6 +131,22 @@ def is_same_directory(
         return False
 
 
+def error_text(error: Exception) -> str:
+    """Return the text of ``error`` for a WARNING, with its file name as it is.
+
+    ``str()`` of an ``OSError`` that names a file shows the name with
+    ``repr()``, which doubles each backslash, so the mask of a secret value
+    in the name did not find it (Codex review of PR #909). Each other error
+    gives ``str(error)``.
+    """
+    name = getattr(error, "filename", None)
+    if not isinstance(error, OSError) or name is None:
+        return str(error)
+    if isinstance(name, (str, bytes, os.PathLike)):
+        name = os.fsdecode(name)
+    return f"[Errno {error.errno}] {error.strerror}: {name}"
+
+
 def foreign_containers_message(
     action: str,
     deployment_dir: Path,
@@ -266,7 +282,10 @@ class DeploymentManager:
             # Mask the whole message: the directory can hold a secret value
             # too (Codex review of PR #908).
             logger.warning(
-                self._mask(f"Could not list the containers of {deployment_dir}: {e}")
+                self._mask(
+                    f"Could not list the containers of {deployment_dir}: "
+                    f"{error_text(e)}"
+                )
             )
             return []
         if exit_code != 0:
