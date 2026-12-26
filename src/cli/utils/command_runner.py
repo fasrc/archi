@@ -79,6 +79,8 @@ class CommandRunner:
         *,
         redact: Iterable[str] = (),
         raw_stdout: bool = False,
+        encoding: str | None = None,
+        log_stdout: bool = True,
         timeout: float | None = None,
     ) -> Tuple[str, str, int]:
         """Run command with real-time output streaming and proper exit code handling
@@ -90,6 +92,14 @@ class CommandRunner:
         #872); the log lines and the returned stderr are still masked. Never log
         or print that raw stdout.
 
+        With ``encoding`` set, the output is decoded with it and each byte that
+        does not decode becomes U+FFFD, whatever the locale (issue #910). With
+        ``None`` the locale codec decodes it, as before.
+
+        With ``log_stdout=False`` the stdout lines are not logged, for output
+        that a mask of each line can not cover (issue #910); stderr is still
+        logged, masked.
+
         With ``timeout`` (seconds), a command that has not ended in time is
         stopped (terminate, then kill after 5 s) and ``subprocess.TimeoutExpired``
         is raised, with each value of ``redact`` masked in its command (issue
@@ -99,6 +109,7 @@ class CommandRunner:
         """
         redact = secret_values_to_mask(redact)
         posix = os.name == "posix"
+        decoding = {"encoding": encoding, "errors": "replace"} if encoding else {}
         command_list = shlex.split(command_str, posix=posix)
 
         masked_command = _masked_command(command_str, command_list, redact)
@@ -111,17 +122,20 @@ class CommandRunner:
             text=True,
             bufsize=1,  # line-buffered
             cwd=cwd,
+            **decoding,
         )
 
         stdout_lines = []
         stderr_lines = []
 
-        def _read_stream(stream, collector, prefix=""):
+        def _read_stream(stream, collector, prefix="", log=True):
             """Read from stream and collect lines while printing in real-time"""
             try:
                 for line in iter(stream.readline, ""):
                     if line:
                         collector.append(line)
+                        if not log:
+                            continue
                         # Print with prefix for clarity
                         masked = mask_secret_values(line.rstrip(), redact)
                         logger.debug(f"{prefix}{masked}")
@@ -138,7 +152,9 @@ class CommandRunner:
         # TimeoutExpired (Codex review of PR #908).
         daemon = timeout is not None
         stdout_thread = threading.Thread(
-            target=_read_stream, args=(process.stdout, stdout_lines, ""), daemon=daemon
+            target=_read_stream,
+            args=(process.stdout, stdout_lines, "", log_stdout),
+            daemon=daemon,
         )
         stderr_thread = threading.Thread(
             target=_read_stream, args=(process.stderr, stderr_lines, ""), daemon=daemon

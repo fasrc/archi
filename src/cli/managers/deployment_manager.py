@@ -1,4 +1,6 @@
+import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -18,7 +20,12 @@ logger = get_logger(__name__)
 # its real path.
 PROJECT_LABEL = "com.docker.compose.project"
 WORKING_DIR_LABEL = "com.docker.compose.project.working_dir"
-CONTAINER_PROJECT_FORMAT = '{{.Names}} {{.Label "%s"}}' % PROJECT_LABEL
+# Each line of the lookup: the name, then the project and directory as JSON
+# strings (issue #907, post-PR F2: JSON encoding keeps CR/LF inside the field).
+CONTAINER_LOOKUP_FORMAT = '{{.Names}} {{json (.Label "%s")}} {{json (.Label "%s")}}' % (
+    PROJECT_LABEL,
+    WORKING_DIR_LABEL,
+)
 # The time limit of each container lookup, in seconds (issue #905). An engine
 # that accepts the connection but does not answer then gives a WARNING, as a
 # failed lookup does, and the command continues.
@@ -42,25 +49,102 @@ class ForeignProjectError(DeploymentError):
     """
 
 
-def lookup_directories(deployment_dir: Path) -> list[str]:
-    """Return the working directories to look up for ``deployment_dir`` (issue #902).
+def container_lookup_command(tool: str) -> str:
+    """Return the ``ps`` command that lists each container that compose made.
 
-    Docker Compose labels a container with the directory as given;
-    podman-compose 1.4.0 with its real path. So: the absolute path, then the
-    real path if it differs.
+    The filter names the working-directory label with no value, so it matches
+    each container that has the label, whatever the directory (issue #907).
+    Each line of the output is the name, the project and the directory.
     """
-    directories = [str(deployment_dir.absolute())]
-    real_path = os.path.realpath(deployment_dir)
-    if real_path not in directories:
-        directories.append(real_path)
-    return directories
-
-
-def container_lookup_command(tool: str, directory: str) -> str:
-    """Return the ``ps`` command for the containers made from ``directory``."""
-    label = shlex.quote(f"label={WORKING_DIR_LABEL}={directory}")
-    format_ = shlex.quote(CONTAINER_PROJECT_FORMAT)
+    label = shlex.quote(f"label={WORKING_DIR_LABEL}")
+    format_ = shlex.quote(CONTAINER_LOOKUP_FORMAT)
     return f"{tool} ps -a --filter {label} --format {format_}"
+
+
+def parse_container_line(line: str) -> tuple[str, str, str] | None:
+    """Return ``(name, project, directory)`` of one lookup line, or ``None``.
+
+    The name ends at the first space: a container name has no space. The
+    project and directory follow as JSON strings (issue #907, post-PR F2:
+    ``{{json (...)}}`` keeps CR/LF inside the quoted field). The directory
+    must start with ``/``. A line that does not parse, or whose directory is
+    not absolute, gives ``None``.
+    """
+    name, _, rest = line.partition(" ")
+    if not name:
+        return None
+    decoder = json.JSONDecoder()
+    try:
+        project, end = decoder.raw_decode(rest)
+        if not isinstance(project, str):
+            return None
+        if end >= len(rest) or rest[end] != " ":
+            return None
+        directory, end2 = decoder.raw_decode(rest, end + 1)
+        if not isinstance(directory, str):
+            return None
+        if end2 != len(rest):
+            return None
+    except json.JSONDecodeError:
+        return None
+    if not directory.startswith("/"):
+        return None
+    return name, project, directory
+
+
+def label_text(path: str) -> str:
+    """Return ``path`` as a container engine stores it in a label.
+
+    Docker 29.9.2 writes one U+FFFD for EACH byte of a path that is not
+    UTF-8 (post-PR F1: ``decode("utf-8", "replace")`` gives one U+FFFD for
+    a truncated multi-byte sequence, not one per byte).
+    """
+    return re.sub(
+        "[\udc80-\udcff]",
+        "�",
+        os.fsencode(path).decode("utf-8", "surrogateescape"),
+    )
+
+
+def is_same_directory(
+    label_directory: str, deployment_dir: Path, real_path: str
+) -> bool:
+    """Return True if ``label_directory`` names the deployment directory.
+
+    ``real_path`` is ``os.path.realpath(deployment_dir)``. The label matches
+    if it is the absolute path or the real path as an engine stores it (the
+    values that the #902 filters matched, also for a path that is not
+    UTF-8), or if its own real path is ``real_path``: a symlink gives the
+    same directory another spelling (issue #907). The label is UTF-8 text,
+    so its real path is taken from its UTF-8 bytes in the file system
+    encoding, whatever the locale (issue #910). A label that
+    ``os.path.realpath`` refuses (for example one that holds a NUL) does not
+    match, so that one odd container does not stop the lookup.
+    """
+    exact = (label_text(str(deployment_dir.absolute())), label_text(real_path))
+    if label_directory in exact:
+        return True
+    try:
+        path = os.fsdecode(label_directory.encode("utf-8", "surrogateescape"))
+        return os.path.realpath(path) == real_path
+    except (OSError, ValueError, RecursionError):
+        return False
+
+
+def error_text(error: Exception) -> str:
+    """Return the text of ``error`` for a WARNING, with its file name as it is.
+
+    ``str()`` of an ``OSError`` that names a file shows the name with
+    ``repr()``, which doubles each backslash, so the mask of a secret value
+    in the name did not find it (Codex review of PR #909). Each other error
+    gives ``str(error)``.
+    """
+    name = getattr(error, "filename", None)
+    if not isinstance(error, OSError) or name is None:
+        return str(error)
+    if isinstance(name, (str, bytes, os.PathLike)):
+        name = os.fsdecode(name)
+    return f"[Errno {error.errno}] {error.strerror}: {name}"
 
 
 def foreign_containers_message(
@@ -77,10 +161,7 @@ def foreign_containers_message(
     """
     project = normalize_project_name(deployment_dir.name)
     tool = "podman" if use_podman else "docker"
-    commands = " and ".join(
-        container_lookup_command(tool, directory)
-        for directory in lookup_directories(deployment_dir)
-    )
+    command = container_lookup_command(tool)
     lines = [
         f"Refusing to {action}: compose made these containers from "
         f"{deployment_dir} in another compose project than '{project}':"
@@ -89,7 +170,9 @@ def foreign_containers_message(
     lines.append(
         f"archi runs compose with -p {project}, so compose down can leave these "
         "containers running. Nothing was stopped or removed. List the containers "
-        f"with: {commands} . Make sure that each container belongs to this "
+        f"with: {command} . Each line shows a container, its project and the "
+        "directory that compose made it from; a symlink can give the same "
+        "directory another path. Make sure that each container belongs to this "
         f"deployment, remove it with '{tool} rm -f <name>', then run the command "
         "again. See 'Compose project names' in the CLI reference."
     )
@@ -113,21 +196,27 @@ class DeploymentManager:
         cwd: Path,
         *,
         raw_stdout: bool = False,
+        encoding: str | None = None,
+        log_stdout: bool = True,
         timeout: float | None = None,
     ) -> Tuple[str, str, int]:
         """Run a compose command and return its output with secret values masked.
 
         With ``raw_stdout=True`` the returned stdout is not masked, for use as a
         command argument only (issue #872); never log it. The log lines and the
-        returned stderr are still masked. With ``timeout`` (seconds), a command
-        that has not ended in time is stopped and ``subprocess.TimeoutExpired``
-        is raised (issue #905); with ``None`` there is no time limit.
+        returned stderr are still masked. ``encoding`` and ``log_stdout`` go to
+        ``CommandRunner.run_streaming`` (issue #910). With ``timeout``
+        (seconds), a command that has not ended in time is stopped and
+        ``subprocess.TimeoutExpired`` is raised (issue #905); with ``None``
+        there is no time limit.
         """
         stdout, stderr, exit_code = CommandRunner.run_streaming(
             command,
             cwd=cwd,
             redact=self.secret_values,
             raw_stdout=raw_stdout,
+            encoding=encoding,
+            log_stdout=log_stdout,
             timeout=timeout,
         )
         return (
@@ -157,11 +246,14 @@ class DeploymentManager:
         An older archi did not pass ``-p``, so an override (for example
         ``COMPOSE_PROJECT_NAME``) could put the containers of the deployment in
         another project, which ``compose down -p <project>`` does not find
-        (issue #902). This lists the containers whose working-directory label
-        is the absolute path of ``deployment_dir`` or, if it differs, its real
-        path (podman-compose writes the real path), and returns each one whose
-        project label is not ``normalize_project_name(deployment_dir.name)``.
-        A lookup that fails, or that has not ended after
+        (issue #902). One ``ps`` lists each container that has a
+        working-directory label (issue #907). A container is of the deployment
+        if the real path of its label is the real path of ``deployment_dir``:
+        Docker Compose writes the directory as it was given, so a container
+        made through a symlink has another spelling of the same directory.
+        This returns each such container whose project label is not
+        ``normalize_project_name(deployment_dir.name)``. A lookup that fails,
+        or that has not ended after
         ``LOOKUP_TIMEOUT_SECONDS`` (issue #905), gives a masked WARNING and no
         containers.
 
@@ -172,35 +264,53 @@ class DeploymentManager:
         """
         project = normalize_project_name(deployment_dir.name)
         tool = "podman" if self.use_podman else "docker"
+        command = container_lookup_command(tool)
+        try:
+            # UTF-8 whatever the locale: a byte that is not ASCII must not stop
+            # the read and hide the containers after it (issue #910). The
+            # output is not logged: it lists each compose container of the
+            # host, and JSON escapes can hide a secret value from the mask.
+            stdout, stderr, exit_code = self._run_streaming(
+                command,
+                cwd=deployment_dir,
+                raw_stdout=True,
+                encoding="utf-8",
+                log_stdout=False,
+                timeout=LOOKUP_TIMEOUT_SECONDS,
+            )
+        except Exception as e:
+            # Mask the whole message: the directory can hold a secret value
+            # too (Codex review of PR #908).
+            logger.warning(
+                self._mask(
+                    f"Could not list the containers of {deployment_dir}: "
+                    f"{error_text(e)}"
+                )
+            )
+            return []
+        if exit_code != 0:
+            logger.warning(
+                self._mask(
+                    f"Could not list the containers of {deployment_dir} "
+                    f"(exit code {exit_code}): {stderr.strip()}"
+                )
+            )
+            return []
+        real_path = os.path.realpath(deployment_dir)
         found = []
-        for directory in lookup_directories(deployment_dir):
-            command = container_lookup_command(tool, directory)
-            try:
-                stdout, stderr, exit_code = self._run_streaming(
-                    command,
-                    cwd=deployment_dir,
-                    raw_stdout=True,
-                    timeout=LOOKUP_TIMEOUT_SECONDS,
-                )
-            except Exception as e:
-                # Mask the whole message: the directory can hold a secret
-                # value too (Codex review of PR #908).
-                logger.warning(
-                    self._mask(f"Could not list the containers of {directory}: {e}")
-                )
+        # Only a newline ends a line: str.splitlines() also splits at U+2028
+        # and other characters that a directory label can hold.
+        for line in stdout.split("\n"):
+            fields = parse_container_line(line)
+            if fields is None:
                 continue
-            if exit_code != 0:
-                logger.warning(
-                    self._mask(
-                        f"Could not list the containers of {directory} "
-                        f"(exit code {exit_code}): {stderr.strip()}"
-                    )
-                )
-                continue
-            for line in stdout.splitlines():
-                name, _, other = line.strip().partition(" ")
-                if name and other != project and (name, other) not in found:
-                    found.append((name, other))
+            name, other, directory = fields
+            if (
+                other != project
+                and is_same_directory(directory, deployment_dir, real_path)
+                and (name, other) not in found
+            ):
+                found.append((name, other))
         return found
 
     def _mask(self, text: str) -> str:

@@ -24,7 +24,6 @@ from src.cli.managers.deployment_manager import (
     DeploymentError,
     DeploymentManager,
     ForeignProjectError,
-    lookup_directories,
 )
 from src.cli.managers.secrets_manager import SecretsManager
 from src.cli.managers.templates_manager import TemplateManager
@@ -42,6 +41,7 @@ from tests.unit.test_deployment_manager_foreign_project import (
     _deployment,
     archi_dir,
     lookup_commands,
+    ps_output,
     runner,
 )
 from tests.unit.test_render_preflight import _satisfied_base_images
@@ -76,16 +76,28 @@ def test_another_teardown_error_is_still_only_a_warning(archi_dir, monkeypatch):
     )
 
 
-def _flaky_engine(monkeypatch, failures):
-    """Fail the first `failures` ps lookups, then answer FOREIGN; record each call."""
+def _flaky_engine(monkeypatch, failures, directory):
+    """Fail the first `failures` ps lookups, then answer FOREIGN for `directory`.
+
+    Each call is recorded.
+    """
     calls: List[str] = []
 
-    def _run_streaming(command, cwd=None, *, redact=(), raw_stdout=False, timeout=None):
+    def _run_streaming(
+        command,
+        cwd=None,
+        *,
+        redact=(),
+        raw_stdout=False,
+        encoding=None,
+        log_stdout=True,
+        timeout=None,
+    ):
         calls.append(command)
         if " ps -a " in command:
             if sum(" ps -a " in c for c in calls) <= failures:
                 return "", "Cannot connect to the Docker daemon", 1
-            return FOREIGN, "", 0
+            return ps_output(command, {str(directory): FOREIGN}), "", 0
         return "", "", 0
 
     monkeypatch.setattr(CommandRunner, "run_streaming", staticmethod(_run_streaming))
@@ -98,8 +110,9 @@ def test_create_force_stops_when_only_the_teardown_lookup_finds_a_container(
     if not EXAMPLE_CONFIG.exists():
         pytest.skip(f"missing {EXAMPLE_CONFIG}")
     directory = _deployment(archi_home / "archi-smoke")
-    # The early check runs one lookup per directory, and each one fails.
-    calls = _flaky_engine(monkeypatch, len(lookup_directories(directory)))
+    # Each lookup of the early check fails (it runs one, issue #907).
+    early = lookup_commands("docker", directory)
+    calls = _flaky_engine(monkeypatch, len(early), directory)
 
     _satisfied_base_images(monkeypatch)
     monkeypatch.setattr(cli_main, "check_docker_available", lambda: True)
