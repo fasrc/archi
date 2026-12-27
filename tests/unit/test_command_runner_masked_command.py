@@ -188,6 +188,50 @@ def test_a_value_with_a_quoted_part_across_arguments_is_masked(command, redact):
     assert "hijklmn" not in text, text
 
 
+@pytest.mark.parametrize(
+    "command, redact",
+    [
+        pytest.param(
+            "true 'abcdefg\nhijklmn'\nopqrstu",
+            ["abcdefg\nhijklmn\nopqrstu"],
+            id="one-line-break-quoted-one-not",
+        ),
+        pytest.param(
+            "true abcdefg\t''\thijklmn",
+            ["abcdefg\t\thijklmn"],
+            id="an-empty-argument-between-the-parts",
+        ),
+        pytest.param(
+            "true abcdefg\t''\thijklmn abcdefg hijklmn",
+            ["abcdefg\t\thijklmn"],
+            id="an-empty-argument-and-a-second-occurrence",
+        ),
+    ],
+)
+def test_a_value_with_quoted_and_unquoted_whitespace_is_masked(command, redact):
+    # A run of whitespace of the value can stay in an argument (in quotes),
+    # become the joining space, or both, and an empty argument adds one more
+    # joining space. So each run matches any run of whitespace (Codex
+    # adversarial review of PR #914, round 2).
+    text = _masked(command, redact)
+
+    for part in ("abcdefg", "hijklmn", "opqrstu"):
+        assert part not in text, text
+
+
+def test_the_time_limit_error_masks_a_value_with_quoted_and_unquoted_whitespace():
+    with pytest.raises(subprocess.TimeoutExpired) as error:
+        CommandRunner.run_streaming(
+            "sh -c 'sleep 5' 'abcdefg\nhijklmn'\nopqrstu",
+            redact=["abcdefg\nhijklmn\nopqrstu"],
+            timeout=0.3,
+        )
+
+    text = str(error.value)
+    for part in ("abcdefg", "hijklmn", "opqrstu"):
+        assert part not in text, text
+
+
 def test_the_logged_command_masks_a_value_with_a_quoted_part(caplog):
     caplog.set_level(logging.DEBUG, logger=LOGGER)
 

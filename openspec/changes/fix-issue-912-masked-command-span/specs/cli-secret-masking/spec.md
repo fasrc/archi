@@ -27,6 +27,10 @@ The text that `CommandRunner.run_streaming` logs as `Executing command: <text>` 
 - **WHEN** the command is `true 'abcdefg'<LF>hijklmn other-secret` and `redact` is `["abcdefg<LF>hijklmn", "other-secret"]`, so a quote of the command stands between the two parts of the value
 - **THEN** the text holds neither `abcdefg` nor `hijklmn`
 
+#### Scenario: a value with quoted and unquoted whitespace, or an empty argument between its parts
+- **WHEN** the command is `true 'abcdefg<LF>hijklmn'<LF>opqrstu` with `redact` `["abcdefg<LF>hijklmn<LF>opqrstu"]`, or `true abcdefg<tab>''<tab>hijklmn` with `redact` `["abcdefg<tab><tab>hijklmn"]`
+- **THEN** the text holds none of `abcdefg`, `hijklmn` and `opqrstu`
+
 #### Scenario: a value with a tab inside one quoted argument
 - **WHEN** the command is `echo 'alpha123<tab>bravo456-tail' other-secret` and `redact` is `["alpha123<tab>bravo456", "bravo456-tail", "other-secret"]`
 - **THEN** the text holds neither `alpha123` nor `bravo456`

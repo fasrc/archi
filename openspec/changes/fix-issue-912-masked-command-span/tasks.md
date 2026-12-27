@@ -152,3 +152,9 @@
       cases of `test_a_value_with_a_quoted_part_across_arguments_is_masked` and
       `test_the_logged_command_masks_a_value_with_a_quoted_part` gave `5 failed, 18 passed`
       before the fix; the 3 runner test files give `44 passed` after it.
+- [x] 4.2 Mask a value with quoted and unquoted whitespace, or with an empty argument
+      between its parts (design "Nightly review", round 2). Done by the 4AM review run in
+      ONE commit, red then green: the 3 cases of
+      `test_a_value_with_quoted_and_unquoted_whitespace_is_masked` and
+      `test_the_time_limit_error_masks_a_value_with_quoted_and_unquoted_whitespace` gave
+      `4 failed, 23 passed` before the fix; the 3 runner test files give `48 passed` after it.

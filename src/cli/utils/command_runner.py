@@ -51,25 +51,30 @@ def _masked_arguments(command_list: list[str], redact, command_str: str) -> list
     """Return ``command_list`` with each ``redact`` value masked, also across arguments.
 
     The arguments are joined with one space and each value is looked for in
-    that text, so a value that spans two arguments is found (issue #912). A
-    value that ``command_str`` holds, as written or once shlex removes its
+    that text, so a value that spans two arguments is found (issue #912). For
+    a value that ``command_str`` holds, as written or once shlex removes its
     quotes and escapes (a quote of the command can stand between two parts
-    of a value), is also looked for with each run of whitespace as one
-    space, because shlex ends an argument at such a run. Each run of the
-    characters of a found value in an argument becomes ``[REDACTED]``.
+    of a value), each run of whitespace of the value matches any run of
+    whitespace: shlex ends an argument at a run outside quotes, a run in
+    quotes stays in the argument, and an empty argument adds a joining
+    space. Each run of the characters of a found value in an argument
+    becomes ``[REDACTED]``.
     """
     joined = " ".join(command_list)
     hidden = [False] * len(joined)
     unquoted = _unquoted(command_str)
     for value in redact:
-        spellings = {value}
         if value in command_str or value in unquoted:
-            spellings.add(_SPLIT_WHITESPACE.sub(" ", value))
-        for spelling in spellings:
-            start = joined.find(spelling)
-            while start != -1:
-                hidden[start : start + len(spelling)] = [True] * len(spelling)
-                start = joined.find(spelling, start + 1)
+            parts = _SPLIT_WHITESPACE.split(value)
+            pattern = _SPLIT_WHITESPACE.pattern.join(map(re.escape, parts))
+        else:
+            pattern = re.escape(value)
+        search = re.compile(pattern).search
+        found = search(joined)
+        while found:
+            start, end = found.span()
+            hidden[start:end] = [True] * (end - start)
+            found = search(joined, start + 1)
     masked = []
     offset = 0
     for argument in command_list:
