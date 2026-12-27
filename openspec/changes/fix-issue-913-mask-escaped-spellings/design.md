@@ -159,3 +159,22 @@ f95078b5a708315e9f5e6681a28e08cb165e44a2f1b3a2c22aa7b7bdc0306e5a  B-escaped-spel
 - Both patches apply in order with `git apply -p1` to a fresh `git archive` of `origin/dev`, and the 3 files are byte-identical to the scratch files. `black --check` and `isort --check-only` are clean on the 2 Python files.
 - The full gate (the repository gate script, bare) on the staged A+B tree in the scratch worktree: `9026 passed, 60 skipped, 1 xfailed`; diff coverage 100 % (10 lines, `redaction.py`); exit 0.
 - #896 rows through `deployment_secret_values` and `mask_secret_values`: see the D4 table. On `origin/dev` all rows show.
+
+## Post-PR review (ultracode wrap-up, 2026-12-27, PR #916 head `6bc6be18`)
+
+Three finders read the PR diff (correctness, the issue's acceptance criteria, regression risk for the callers). Two refuters checked each finding: one ran the repro again, one checked scope and impact. Result: 3 findings, 2 distinct, 0 unverified. The regression finder found nothing. No finder found a leak in the code of the PR, and no finder found a wrong spelling (fuzz against `json.dumps`, `repr()`, real Docker 29.9.2 Go `%q` and real bash `printf %q`: 0 bad).
+
+- **Q1 [low], confirmed.** No test value repeats an escaped character: each value holds at most one `"`, at most one `'`, and no two backslashes side by side. So the word "each" of the spec delta has no test. Two finders found it. The acceptance copy: 2 of 2 refuters did not refute it. The correctness copy: 1 did not refute it; 1 refuted it because the code is correct today, but it reproduced the result. All 4 refuters reproduced it. On `6bc6be18`, mutants MA, MB1, MB2 and MH (table below) each give `19 passed` on the new file, and a mutant with all three `count=1` edits gives `9026 passed, 60 skipped, 1 xfailed` on all of `tests/unit/`. Each mutant shows the value: for example, with MA the JSON text `ab\"cd\"ef-0123456789` stays as it is.
+- **Q2 [low], confirmed (2 of 2).** The comment in `test_the_spellings_of_the_issue_are_distinct` says "Go %q is the JSON form for ASCII". That is true for printable ASCII only. For an ASCII control character, Docker 29.9.2 prints `\a` and `\x7f`, and `json.dumps` prints `\u0007` and `\u007f`. The assertion next to the comment is correct for `VALUE`, and D3 words it correctly.
+
+Patch C (`patches/C-post-pr-findings.diff`) closes Q1 and Q2. It changes only `tests/unit/test_redaction_escaped_spellings.py`: 1 new test function, `test_each_repeated_escaped_character_is_escaped` (4 cases: `json-two-double-quotes`, `repr-two-apostrophes`, `bash-two-apostrophes`, `json-two-backslashes`), and the comment of Q2. It changes no code. The code is already correct, so the new cases pass at once; they kill the 4 mutants. The bash text `a\"b\'c\'d-0123456789` is the output of bash 5 `printf '%q'` on the host. Measured on a `git worktree add --detach` of `6bc6be18`:
+
+| Mutant | Edit in `escaped_spellings` | Without C | With C |
+|---|---|---|---|
+| MA | `quoted = doubled.replace('"', '\\"', 1)` | `19 passed` | `1 failed`: `[json-two-double-quotes]` |
+| MB1 | `doubled.replace("'", "\\'", 1)` (the 4th spelling) | `19 passed` | `1 failed`: `[repr-two-apostrophes]` |
+| MB2 | `quoted.replace("'", "\\'", 1)` (the 5th spelling) | `19 passed` | `1 failed`: `[bash-two-apostrophes]` |
+| MH | `doubled = re.sub(r"\\+", r"\\\\", value)` (a run of backslashes becomes two) | `19 passed` | `1 failed`: `[json-two-backslashes]` |
+
+With C: the new file gives `23 passed`; the 3 files of acceptance criterion 4 plus the new file give `62 passed` (18 + 12 + 9 + 23); `<WIDE>` (27 files) gives `868 passed, 7 skipped` on the host. `grep -c "^def test_" tests/unit/test_redaction_escaped_spellings.py` gives `12`. `black` 24.10.0 and `isort` 6.0.1 are clean on the file. `git apply --check -p1` passes on `6bc6be18`.
+- SHA-256: `patches/C-post-pr-findings.diff` `32cf6d19ee8c0b7b6e3a60fb766a402de7d18148822578223f3352954a33b03d`; patched `tests/unit/test_redaction_escaped_spellings.py` `7b2b14236689a514e7871e29247fec314bb642ce0677ece209477e3d1d4159aa`.

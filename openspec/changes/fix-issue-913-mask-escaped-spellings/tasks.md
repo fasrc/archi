@@ -131,3 +131,31 @@
       7. Confirm the link: `gh pr view <number> --repo fasrc/archi --json closingIssuesReferences
          -q '.closingIssuesReferences[].number'` prints `913` and nothing else. If it does not,
          fix the body with `gh pr edit` and check again.
+
+## 3. Close the post-PR verification findings (ultracode wrap-up, 2026-12-27)
+
+- [ ] 3.1 Close the post-PR findings Q1 and Q2 (design "Post-PR review") in ONE commit, then push.
+      Call `<C>` =
+      `openspec/changes/fix-issue-913-mask-escaped-spellings/patches/C-post-pr-findings.diff`.
+      Check its SHA-256 sum against design "Post-PR review". `<NEW>` and `<WIDE>` are the
+      names of task 1.1.
+      1. `git apply --check -p1 <C>`, then `git apply -p1 <C>`. The patch adds 1 test function
+         (4 cases) to `<NEW>`, `test_each_repeated_escaped_character_is_escaped` (Q1), and
+         changes 1 comment line into 2 lines in `test_the_spellings_of_the_issue_are_distinct`
+         (Q2). It changes no code. The code is already correct, so the new cases pass at once;
+         they kill the mutants MA, MB1, MB2 and MH of design "Post-PR review". Check
+         `sha256sum tests/unit/test_redaction_escaped_spellings.py` against design "Post-PR
+         review".
+      2. Run `<NEW>`: `23 passed`. Run
+         `tests/unit/test_cli_redaction.py tests/unit/test_command_runner_redaction.py tests/unit/test_command_runner_timeout.py`
+         plus `<NEW>`: `62 passed`. Run `<WIDE>` (27 files): `868 passed, 7 skipped` on the
+         host. Only a failure or an error counts for `<WIDE>`: it must show no `failed` and no
+         `error`; write the total in the commit body.
+      3. `grep -c "^def test_" tests/unit/test_redaction_escaped_spellings.py`: `12`.
+      4. Tick this box, `git add tests/unit/test_redaction_escaped_spellings.py` and this
+         `tasks.md`, and commit through the hook. Message first line:
+         `test(cli): pin each repeated escaped character of a secret value (#913)`.
+         Put the totals of step 2 in the commit body.
+      5. `git status --porcelain` must print nothing. Then push:
+         `git push origin fix/issue-913-mask-escaped-spellings`. Do NOT edit the PR body or
+         title; the wrap-up updates them.
