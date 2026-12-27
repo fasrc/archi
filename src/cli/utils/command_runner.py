@@ -1,11 +1,16 @@
 import os
+import re
 import shlex
 import subprocess
 import threading
 from pathlib import Path
 from typing import Iterable, Optional, Tuple
 
-from src.cli.utils.redaction import mask_secret_values, secret_values_to_mask
+from src.cli.utils.redaction import (
+    REDACTED,
+    mask_secret_values,
+    secret_values_to_mask,
+)
 from src.utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -21,19 +26,94 @@ def _stop(process: subprocess.Popen, grace: float = 5.0) -> None:
         process.wait()
 
 
+# shlex splits a command at each run of these characters (``shlex.whitespace``).
+_SPLIT_WHITESPACE = re.compile(r"[ \t\r\n]+")
+# A value that holds one of these can be written in the raw command in a form
+# that shlex changes, so the arguments can hold it in another form.
+_SHELL_SYNTAX = ("'", '"', "\\")
+
+
+def _unquoted(command_str: str) -> str:
+    """Return ``command_str`` as shlex reads it, with its whitespace kept.
+
+    The quotes and escapes are removed as ``shlex.split`` removes them, but
+    the text is not split, so each run of whitespace between two arguments
+    stays as it is written.
+    """
+    lexer = shlex.shlex(command_str, posix=True)
+    lexer.whitespace = ""
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    return "".join(lexer)
+
+
+def _masked_arguments(command_list: list[str], redact, command_str: str) -> list[str]:
+    """Return ``command_list`` with each ``redact`` value masked, also across arguments.
+
+    The arguments are joined with one space and each value is looked for in
+    that text, so a value that spans two arguments is found (issue #912). For
+    a value that ``command_str`` holds, as written or once shlex removes its
+    quotes and escapes (a quote of the command can stand between two parts
+    of a value), each run of whitespace of the value matches any run of
+    whitespace: shlex ends an argument at a run outside quotes, a run in
+    quotes stays in the argument, and an empty argument adds a joining
+    space. Each run of the characters of a found value in an argument
+    becomes ``[REDACTED]``.
+    """
+    joined = " ".join(command_list)
+    hidden = [False] * len(joined)
+    unquoted = _unquoted(command_str)
+    for value in redact:
+        if value in command_str or value in unquoted:
+            parts = _SPLIT_WHITESPACE.split(value)
+            pattern = _SPLIT_WHITESPACE.pattern.join(map(re.escape, parts))
+        else:
+            pattern = re.escape(value)
+        search = re.compile(pattern).search
+        found = search(joined)
+        while found:
+            start, end = found.span()
+            hidden[start:end] = [True] * (end - start)
+            found = search(joined, start + 1)
+    masked = []
+    offset = 0
+    for argument in command_list:
+        pieces = []
+        previous = False
+        for index, character in enumerate(argument):
+            secret = hidden[offset + index]
+            if not secret:
+                pieces.append(character)
+            elif not previous:
+                pieces.append(REDACTED)
+            previous = secret
+        masked.append("".join(pieces))
+        offset += len(argument) + 1
+    return masked
+
+
 def _masked_command(command_str: str, command_list: list[str], redact) -> str:
     """Return ``command_str`` for a log or an error, each ``redact`` value masked.
 
-    Each argument is masked, then the command is quoted again: shell quoting
+    The arguments are masked, then the command is quoted again: shell quoting
     can change a value in ``command_str`` (``shlex.quote`` writes an apostrophe
     as ``'"'"'``), so a mask of that string can miss it (Codex review of PR
-    #908). The joined command is masked too, for a value that holds a space
-    and so spans two arguments. If no argument holds a value, the masked
-    string is returned as is.
+    #908). A value that spans two arguments is masked in each of them (issue
+    #912). If this masks no argument, the masked string is returned as is.
+    Else, if a value in ``command_str`` holds a quote or a backslash, shlex can
+    give the arguments another form of it, so only ``[REDACTED]`` is returned.
     """
-    masked = [mask_secret_values(arg, redact) for arg in command_list]
-    if masked == command_list or os.name != "posix":
-        return mask_secret_values(command_str, redact)
+    plain = mask_secret_values(command_str, redact)
+    if os.name != "posix":
+        return plain
+    masked = _masked_arguments(command_list, redact, command_str)
+    if masked == command_list:
+        return plain
+    if any(
+        value in command_str and any(mark in value for mark in _SHELL_SYNTAX)
+        for value in redact
+    ):
+        return REDACTED
     return mask_secret_values(shlex.join(masked), redact)
 
 
