@@ -10,9 +10,11 @@ arguments was not found any more, but the mask of the raw command found it.
 import logging
 import shlex
 import subprocess
+from types import SimpleNamespace
 
 import pytest
 
+from src.cli.utils import command_runner
 from src.cli.utils.command_runner import CommandRunner, _masked_command
 from src.cli.utils.redaction import secret_values_to_mask
 
@@ -271,6 +273,17 @@ def test_with_no_value_in_the_arguments_the_raw_command_is_masked():
     command = r"echo ab\cd-0123456789 --flag"
 
     assert _masked(command, [r"ab\cd-0123456789"]) == "echo [REDACTED] --flag"
+
+
+def test_off_posix_the_raw_command_is_masked(monkeypatch):
+    # shlex.join quotes for a POSIX shell, so off POSIX the logged command is
+    # the raw text, masked. Only the module's own os is replaced.
+    monkeypatch.setattr(command_runner, "os", SimpleNamespace(name="nt"))
+    command = "echo alpha123 bravo456 other-secret"
+
+    text = _masked(command, ["alpha123 bravo456", "other-secret"])
+
+    assert text == "echo [REDACTED] [REDACTED]"
 
 
 @pytest.mark.parametrize(
