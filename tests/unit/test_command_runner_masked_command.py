@@ -1,0 +1,164 @@
+"""The logged and timed-out command masks a value across two arguments (issue #912).
+
+``CommandRunner.run_streaming`` logs ``Executing command: ...`` and puts the same
+text in the ``subprocess.TimeoutExpired`` that it raises. PR #908 built that text
+from the arguments, each one masked, then quoted again with ``shlex.join``. The
+new quotes changed the text between two arguments, so a value that spans two
+arguments was not found any more, but the mask of the raw command found it.
+"""
+
+import logging
+import shlex
+import subprocess
+
+import pytest
+
+from src.cli.utils.command_runner import CommandRunner, _masked_command
+from src.cli.utils.redaction import secret_values_to_mask
+
+LOGGER = "src.cli.utils.command_runner"
+
+
+def _logged_command(caplog):
+    lines = [
+        record.getMessage()
+        for record in caplog.records
+        if record.getMessage().startswith("Executing command:")
+    ]
+    assert len(lines) == 1, lines
+    return lines[0]
+
+
+def _masked(command, redact):
+    return _masked_command(command, shlex.split(command), secret_values_to_mask(redact))
+
+
+@pytest.mark.parametrize(
+    "command, redact",
+    [
+        pytest.param(
+            "echo alpha123 bravo456$ other-secret",
+            ["alpha123 bravo456$", "other-secret"],
+            id="shell-quoting-changes-the-second-argument",
+        ),
+        pytest.param(
+            "echo alpha123 bravo456",
+            ["alpha123 bravo456", "bravo456"],
+            id="a-shorter-value-inside-the-longer-one",
+        ),
+    ],
+)
+def test_the_logged_command_masks_a_value_across_two_arguments(caplog, command, redact):
+    caplog.set_level(logging.DEBUG, logger=LOGGER)
+
+    CommandRunner.run_streaming(command, redact=redact)
+
+    line = _logged_command(caplog)
+    assert "alpha123" not in line, line
+    assert "bravo456" not in line, line
+
+
+def test_the_time_limit_error_masks_a_value_across_two_arguments():
+    with pytest.raises(subprocess.TimeoutExpired) as error:
+        CommandRunner.run_streaming(
+            "sh -c 'sleep 5' alpha123 bravo456$ other-secret",
+            redact=["alpha123 bravo456$", "other-secret"],
+            timeout=0.3,
+        )
+
+    text = str(error.value)
+    assert "alpha123" not in text, text
+    assert "bravo456" not in text, text
+
+
+def test_each_part_of_a_value_across_arguments_becomes_a_marker():
+    # The value starts and ends inside an argument: only its characters are
+    # masked, one marker in each argument, then the command is quoted again.
+    command = "echo pre-alpha123 bravo456-post other-secret"
+
+    text = _masked(command, ["alpha123 bravo456", "other-secret"])
+
+    assert text == "echo 'pre-[REDACTED]' '[REDACTED]-post' '[REDACTED]'"
+
+
+@pytest.mark.parametrize("separator", ["  ", "\t"])
+def test_a_value_whose_space_is_not_one_space_is_masked(separator):
+    # shlex splits at each run of space, tab, CR and LF; the arguments are
+    # joined with one space, so the value is looked for in that form too.
+    value = f"alpha123{separator}bravo456"
+    command = f"echo {value} other-secret"
+
+    text = _masked(command, [value, "other-secret"])
+
+    assert "alpha123" not in text, text
+    assert "bravo456" not in text, text
+
+
+def test_a_value_with_a_tab_inside_one_argument_is_masked():
+    # Inside quotes the tab stays in the argument, so the value is looked for
+    # as it is too, not only with its tab as one space.
+    command = "echo 'alpha123\tbravo456-tail' other-secret"
+
+    text = _masked(command, ["alpha123\tbravo456", "bravo456-tail", "other-secret"])
+
+    assert "alpha123" not in text, text
+    assert "bravo456" not in text, text
+
+
+def test_each_occurrence_of_a_value_is_masked():
+    command = "echo alpha123 bravo456 alpha123 bravo456$"
+
+    text = _masked(command, ["alpha123 bravo456"])
+
+    assert "alpha123" not in text, text
+    assert "bravo456" not in text, text
+
+
+def test_a_quoted_value_and_a_value_across_arguments_are_both_masked():
+    # A fall-back to the mask of the raw command would show the first value:
+    # the raw command holds it only as shlex.quote wrote it ('"'"').
+    quoted = "ab'cd-0123456789"
+    path = shlex.quote(f"/srv/{quoted}/x")
+    command = f"echo {path} word-one word$two"
+
+    text = _masked(command, [quoted, "word-one word$two"])
+
+    assert text == "echo '/srv/[REDACTED]/x' '[REDACTED]' '[REDACTED]'"
+
+
+def test_a_value_that_shell_syntax_changes_fails_closed():
+    # shlex drops the backslash, so the argument holds abcd-0123456789 and
+    # the value is not in the arguments: only the raw text holds it.
+    command = r"echo ab\cd-0123456789 other-secret"
+
+    text = _masked(command, [r"ab\cd-0123456789", "other-secret"])
+
+    assert "0123456789" not in text, text
+    assert text == "[REDACTED]"
+
+
+def test_with_no_value_in_the_arguments_the_raw_command_is_masked():
+    # As before #905: the raw text, masked, also for a value that only the
+    # raw text holds.
+    command = r"echo ab\cd-0123456789 --flag"
+
+    assert _masked(command, [r"ab\cd-0123456789"]) == "echo [REDACTED] --flag"
+
+
+@pytest.mark.parametrize(
+    "command, redact",
+    [
+        pytest.param(
+            'docker compose -f /srv/x/compose.yaml   -p "archi alpha" up -d',
+            ["unrelated-secret"],
+            id="not-in-shlex-join-form",
+        ),
+        pytest.param(
+            "echo alpha123 bravo456",
+            ["alpha123  bravo456"],
+            id="only-the-one-space-form-of-a-value-not-in-the-command",
+        ),
+    ],
+)
+def test_a_command_with_no_value_is_logged_as_written(command, redact):
+    assert _masked(command, redact) == command

@@ -45,7 +45,7 @@
 
 ## 1. Mask a secret value that spans two arguments in the logged command
 
-- [ ] 1.1 Red then green for the masked command, in ONE commit (design D1-D4). Check the
+- [x] 1.1 Red then green for the masked command, in ONE commit (design D1-D4). Check the
       SHA-256 sums of both patches against "Measured" in `design.md`. Call them `<A>` =
       `openspec/changes/fix-issue-912-masked-command-span/patches/A-tests.diff` and `<B>` =
       `openspec/changes/fix-issue-912-masked-command-span/patches/B-masked-command.diff`.
