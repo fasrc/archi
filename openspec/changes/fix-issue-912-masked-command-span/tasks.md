@@ -144,3 +144,11 @@
       5. `git status --porcelain` must print nothing. Then push:
          `git push origin fix/issue-912-masked-command-span`. Do NOT edit the PR body or
          title; the wrap-up updates them.
+
+## 4. Close the nightly review finding (4AM, 2026-12-27)
+
+- [x] 4.1 Mask a value with a quoted part across arguments (design "Nightly review", the
+      [high] finding). Done by the 4AM review run in ONE commit, red then green: the 4
+      cases of `test_a_value_with_a_quoted_part_across_arguments_is_masked` and
+      `test_the_logged_command_masks_a_value_with_a_quoted_part` gave `5 failed, 18 passed`
+      before the fix; the 3 runner test files give `44 passed` after it.

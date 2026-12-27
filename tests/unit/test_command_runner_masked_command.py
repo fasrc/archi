@@ -152,6 +152,55 @@ def test_a_value_whose_space_is_a_line_break_is_masked(separator):
     assert "hijklmn" not in text, text
 
 
+@pytest.mark.parametrize(
+    "command, redact",
+    [
+        pytest.param(
+            "true 'abcdefg'\nhijklmn other-secret",
+            ["abcdefg\nhijklmn", "other-secret"],
+            id="quoted-first-part-line-break",
+        ),
+        pytest.param(
+            "true 'abcdefg'\nhijklmn",
+            ["abcdefg\nhijklmn"],
+            id="quoted-first-part-no-other-value",
+        ),
+        pytest.param(
+            'true abcdefg\t"hijklmn" other-secret',
+            ["abcdefg\thijklmn", "other-secret"],
+            id="quoted-second-part-tab",
+        ),
+        pytest.param(
+            "true abc'defg'  hijklmn other-secret",
+            ["abcdefg  hijklmn", "other-secret"],
+            id="quote-inside-a-part-two-spaces",
+        ),
+    ],
+)
+def test_a_value_with_a_quoted_part_across_arguments_is_masked(command, redact):
+    # A quote of the command, not of the value, stands between the parts, so
+    # the raw command does not hold the value. Once shlex removes the quotes
+    # it does, and the arguments hold the parts. Each part has 7 characters,
+    # so it is not a value of its own (Codex adversarial review of PR #914).
+    text = _masked(command, redact)
+
+    assert "abcdefg" not in text, text
+    assert "hijklmn" not in text, text
+
+
+def test_the_logged_command_masks_a_value_with_a_quoted_part(caplog):
+    caplog.set_level(logging.DEBUG, logger=LOGGER)
+
+    CommandRunner.run_streaming(
+        "true 'abcdefg'\nhijklmn other-secret",
+        redact=["abcdefg\nhijklmn", "other-secret"],
+    )
+
+    line = _logged_command(caplog)
+    assert "abcdefg" not in line, line
+    assert "hijklmn" not in line, line
+
+
 def test_overlapping_occurrences_of_a_value_are_all_masked():
     # abababab occurs at 3 places in ababababab, each one over the last.
     command = "echo ababababab other-secret"

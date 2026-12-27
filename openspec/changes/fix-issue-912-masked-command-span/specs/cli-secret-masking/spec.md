@@ -23,6 +23,10 @@ The text that `CommandRunner.run_streaming` logs as `Executing command: <text>` 
 - **WHEN** the command is `echo alpha123<sep>bravo456 other-secret`, with `<sep>` two spaces or a tab, and `redact` holds that value and `other-secret`
 - **THEN** the text holds neither `alpha123` nor `bravo456`
 
+#### Scenario: a value with a quoted part across arguments
+- **WHEN** the command is `true 'abcdefg'<LF>hijklmn other-secret` and `redact` is `["abcdefg<LF>hijklmn", "other-secret"]`, so a quote of the command stands between the two parts of the value
+- **THEN** the text holds neither `abcdefg` nor `hijklmn`
+
 #### Scenario: a value with a tab inside one quoted argument
 - **WHEN** the command is `echo 'alpha123<tab>bravo456-tail' other-secret` and `redact` is `["alpha123<tab>bravo456", "bravo456-tail", "other-secret"]`
 - **THEN** the text holds neither `alpha123` nor `bravo456`

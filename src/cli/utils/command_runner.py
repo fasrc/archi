@@ -33,21 +33,37 @@ _SPLIT_WHITESPACE = re.compile(r"[ \t\r\n]+")
 _SHELL_SYNTAX = ("'", '"', "\\")
 
 
+def _unquoted(command_str: str) -> str:
+    """Return ``command_str`` as shlex reads it, with its whitespace kept.
+
+    The quotes and escapes are removed as ``shlex.split`` removes them, but
+    the text is not split, so each run of whitespace between two arguments
+    stays as it is written.
+    """
+    lexer = shlex.shlex(command_str, posix=True)
+    lexer.whitespace = ""
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    return "".join(lexer)
+
+
 def _masked_arguments(command_list: list[str], redact, command_str: str) -> list[str]:
     """Return ``command_list`` with each ``redact`` value masked, also across arguments.
 
     The arguments are joined with one space and each value is looked for in
     that text, so a value that spans two arguments is found (issue #912). A
-    value that ``command_str`` holds is also looked for with each run of
-    whitespace as one space, because shlex ends an argument at such a run.
-    Each run of the characters of a found value in an argument becomes
-    ``[REDACTED]``.
+    value that ``command_str`` holds, as written or once shlex removes its
+    quotes and escapes (a quote of the command can stand between two parts
+    of a value), is also looked for with each run of whitespace as one
+    space, because shlex ends an argument at such a run. Each run of the
+    characters of a found value in an argument becomes ``[REDACTED]``.
     """
     joined = " ".join(command_list)
     hidden = [False] * len(joined)
+    unquoted = _unquoted(command_str)
     for value in redact:
         spellings = {value}
-        if value in command_str:
+        if value in command_str or value in unquoted:
             spellings.add(_SPLIT_WHITESPACE.sub(" ", value))
         for spelling in spellings:
             start = joined.find(spelling)
