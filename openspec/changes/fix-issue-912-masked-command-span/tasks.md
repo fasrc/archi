@@ -115,3 +115,32 @@
       7. Confirm the link: `gh pr view <number> --repo fasrc/archi --json closingIssuesReferences
          -q '.closingIssuesReferences[].number'` prints `912`. If it does not, fix the body
          with `gh pr edit` and check again.
+
+## 3. Close the post-PR verification findings (ultracode wrap-up, 2026-12-27)
+
+- [ ] 3.1 Close the post-PR findings P1-P4 (design "Post-PR review") in ONE commit, then push.
+      Call `<C>` =
+      `openspec/changes/fix-issue-912-masked-command-span/patches/C-post-pr-findings.diff`.
+      Check its SHA-256 sum against design "Post-PR review". `<FILES>` is the list of task 1.1.
+      1. `git apply --check -p1 <C>`, then `git apply -p1 <C>`. The patch adds 3 test
+         functions (5 tests) to `tests/unit/test_command_runner_masked_command.py`:
+         `test_a_value_with_a_quote_fails_closed` (P1, 2 parameters),
+         `test_a_value_whose_space_is_a_line_break_is_masked` (P2, 2 parameters) and
+         `test_overlapping_occurrences_of_a_value_are_all_masked` (P3). It also changes 3 lines
+         of the `_masked_command` docstring in `src/cli/utils/command_runner.py` (P4). It
+         changes no code statement. The code is already correct, so the new tests pass at
+         once; they kill the mutants M10-M12 in design "Post-PR review". Check
+         `sha256sum src/cli/utils/command_runner.py tests/unit/test_command_runner_masked_command.py`
+         against design "Post-PR review".
+      2. Run `<FILES>`: `39 passed`. Run the 23 related files (the command of task 1.1 step
+         2): `636 passed` on the host. It must show `0 failed`; if only a skipped count
+         differs in the loop image, go on and write the total in the commit body.
+      3. `grep -c "^def test_" tests/unit/test_command_runner_masked_command.py`: `13`.
+      4. Tick this box, `git add src/cli/utils/command_runner.py
+         tests/unit/test_command_runner_masked_command.py` and this `tasks.md`, and commit
+         through the hook. Message first line:
+         `test(cli): pin the quote, line-break and overlap rules of the masked command (#912)`.
+         Put the two totals in the commit body.
+      5. `git status --porcelain` must print nothing. Then push:
+         `git push origin fix/issue-912-masked-command-span`. Do NOT edit the PR body or
+         title; the wrap-up updates them.

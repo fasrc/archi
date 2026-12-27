@@ -107,3 +107,27 @@ Three independent refuters read the first version of this change: claims against
 - Patches A and B: `34 passed`. The 23 test files that name `CommandRunner`, `command_runner`, `DeploymentManager`, `deployment_manager`, `redaction` or `mask_secret_values`: `631 passed`. The first version of the change gave `9015 passed, 60 skipped` on the full `tests/unit/` suite (refuter run); this version adds 5 tests to the new file.
 - `black` 24.10.0 and `isort` 6.0.1: both patched files are clean.
 - SHA-256: `patches/A-tests.diff` `bf9826d28bfa4a97fdc197110fa422cc0b2bb977d6ff30c6e22a664b5a7836cd`; `patches/B-masked-command.diff` `75b8f0c5dcedfabc8d77432e40abce98f3e9179f58537d79f17e000fcb29383f`; patched `src/cli/utils/command_runner.py` `563c8faeb0d36d15c950004e89941b2f6c7d0fa7043e3cff1ddac43edcf70d81`.
+
+## Post-PR review (ultracode wrap-up, 2026-12-27, PR #914 head `05cdb0f1`)
+
+Three finders read the PR diff (correctness, the issue's acceptance criteria, regression risk for the callers). Two refuters checked each finding, one by reading the code and one by running the repro. Result: 5 findings, 5 distinct, 4 confirmed by both refuters, 1 refuted, 0 disputed, 0 unverified. The regression finder found nothing. No finder found a leak in the code of the PR.
+- **P1 [medium], confirmed.** The quote part of the fail-closed rule (D3) has no test. `test_a_value_that_shell_syntax_changes_fails_closed` uses a backslash only. With `_SHELL_SYNTAX = ("\\",)`, `echo x'abc-0123456789'y other-secret` logs `echo xabc-0123456789y '[REDACTED]'` and all 34 tests pass.
+- **P2 [low], confirmed.** The CR and LF part of the whitespace spelling (D1) has no test. The tests use two spaces and a tab. With `_SPLIT_WHITESPACE = re.compile(r"[ \t]+")`, `echo abcdefg<LF>hijklmn other-secret` logs `echo abcdefg hijklmn '[REDACTED]'` and all 34 tests pass. Each line has 7 characters, so `secret_values_to_mask` does not keep a line as a value of its own.
+- **P3 [low], confirmed.** Overlapping occurrences (D1, "overlaps too") have no test. With the search restart at `start + len(spelling)`, `echo ababababab other-secret` with the value `abababab` logs `echo '[REDACTED]ab' '[REDACTED]'` and all 34 tests pass.
+- **P4 [low], confirmed.** The `_masked_command` docstring states its two rules wrongly. It says "If no argument holds a value, the masked string is returned as is", but a value across two arguments is in no argument and the code still masks the arguments (the condition is that `_masked_arguments` changes no argument). It says that a value with a quote or a backslash gives `[REDACTED]`, but only when an argument was masked. The spec states both rules correctly.
+- **Refuted (ground: not a defect).** The masked command shows one marker in each argument, so it shows how many words a multi-word value has (`echo correct horse battery staple` gives 4 markers; the raw mask gives 1). No character of the value shows, the spec scenario requires this form, and the PR body lists it under "More markers".
+
+Patch C (`patches/C-post-pr-findings.diff`) closes P1-P4: 3 test functions (5 tests) and 3 docstring lines. Measured on a `git worktree add --detach` of `05cdb0f1`:
+
+| Mutant | Edit | Result with C |
+|---|---|---|
+| M10 | `_SHELL_SYNTAX = ("\\",)` | `2 failed`: both parameters of `test_a_value_with_a_quote_fails_closed` |
+| M10a | no `'` in `_SHELL_SYNTAX` | `1 failed`: `test_a_value_with_a_quote_fails_closed[']` |
+| M10b | no `"` in `_SHELL_SYNTAX` | `1 failed`: `test_a_value_with_a_quote_fails_closed["]` |
+| M11 | `_SPLIT_WHITESPACE = re.compile(r"[ \t]+")` | `2 failed`: both parameters of `test_a_value_whose_space_is_a_line_break_is_masked` |
+| M11a | no CR in `_SPLIT_WHITESPACE` | `1 failed`: its `[\r]` parameter |
+| M11b | no LF in `_SPLIT_WHITESPACE` | `1 failed`: its `[\n]` parameter |
+| M12 | search restart at `start + len(spelling)` | `1 failed`: `test_overlapping_occurrences_of_a_value_are_all_masked` |
+
+Without C, M10, M11 and M12 each give `34 passed` on the 3 runner test files. With C: the 3 runner test files give `39 passed`; the 23 related test files give `636 passed`. `black` 24.10.0 and `isort` 6.0.1 are clean on both files. `git apply --check -p1` passes on `05cdb0f1`, and the 2 patched files are byte-equal to the files that the mutants ran on.
+- SHA-256: `patches/C-post-pr-findings.diff` `7f75afa8f8f364f8626160a1a598a0f8bdd5831aaf4b98d03a63e92d8856947c`; patched `src/cli/utils/command_runner.py` `171c40dd8e7c09340923bff0e43f87a61fde124c9f6b3f8e265f006d4b0fce7a`; patched `tests/unit/test_command_runner_masked_command.py` `a1508d40e63621b809283e18101b2ab89e6c27f2f2a63fd9838340bd3247baac`.
