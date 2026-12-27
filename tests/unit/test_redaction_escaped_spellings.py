@@ -54,7 +54,8 @@ def test_each_spelling_of_the_value_is_masked(spelling):
 
 def test_the_spellings_of_the_issue_are_distinct():
     # The five spellings of the issue's Plan step 1 give four distinct texts
-    # (Go %q is the JSON form for ASCII), and bash printf %q gives a fifth.
+    # (Go %q is the JSON form for printable ASCII), and bash printf %q gives
+    # a fifth.
     texts = {s.values[0] for s in SPELLINGS}
 
     assert len(texts) == 5
@@ -70,6 +71,41 @@ def test_the_spellings_of_the_issue_are_distinct():
     ],
 )
 def test_a_value_with_a_quote_and_no_backslash_is_masked_escaped(value, spelling):
+    text = f"error: {spelling} is not valid"
+
+    assert mask_secret_values(text, [value]) == f"error: {REDACTED} is not valid"
+
+
+# Values that repeat one escaped character: each spelling escapes each one,
+# not only the first one or one for each run.
+TWO_DOUBLE_QUOTES = 'ab"cd"ef-0123456789'
+TWO_APOSTROPHES = "a\"b'c'd-0123456789"
+TWO_BACKSLASHES = "ab\\\\cd-0123456789"
+
+
+@pytest.mark.parametrize(
+    ("value", "spelling"),
+    [
+        pytest.param(
+            TWO_DOUBLE_QUOTES,
+            json.dumps(TWO_DOUBLE_QUOTES)[1:-1],
+            id="json-two-double-quotes",
+        ),
+        pytest.param(
+            TWO_APOSTROPHES, repr(TWO_APOSTROPHES)[1:-1], id="repr-two-apostrophes"
+        ),
+        # bash 5 with printf '%q' of the value, measured on the host.
+        pytest.param(
+            TWO_APOSTROPHES, r"""a\"b\'c\'d-0123456789""", id="bash-two-apostrophes"
+        ),
+        pytest.param(
+            TWO_BACKSLASHES,
+            json.dumps(TWO_BACKSLASHES)[1:-1],
+            id="json-two-backslashes",
+        ),
+    ],
+)
+def test_each_repeated_escaped_character_is_escaped(value, spelling):
     text = f"error: {spelling} is not valid"
 
     assert mask_secret_values(text, [value]) == f"error: {REDACTED} is not valid"
