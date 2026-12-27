@@ -118,7 +118,7 @@
 
 ## 3. Close the post-PR verification findings (ultracode wrap-up, 2026-12-27)
 
-- [ ] 3.1 Close the post-PR findings P1-P4 (design "Post-PR review") in ONE commit, then push.
+- [x] 3.1 Close the post-PR findings P1-P4 (design "Post-PR review") in ONE commit, then push.
       Call `<C>` =
       `openspec/changes/fix-issue-912-masked-command-span/patches/C-post-pr-findings.diff`.
       Check its SHA-256 sum against design "Post-PR review". `<FILES>` is the list of task 1.1.

@@ -126,6 +126,41 @@ def test_a_quoted_value_and_a_value_across_arguments_are_both_masked():
     assert text == "echo '/srv/[REDACTED]/x' '[REDACTED]' '[REDACTED]'"
 
 
+@pytest.mark.parametrize("quote", ["'", '"'])
+def test_a_value_with_a_quote_fails_closed(quote):
+    # shlex drops the quotes, so the argument holds xabc-0123456789y and the
+    # value is not in the arguments: only the raw text holds it.
+    value = f"x{quote}abc-0123456789{quote}y"
+    command = f"echo {value} other-secret"
+
+    text = _masked(command, [value, "other-secret"])
+
+    assert "0123456789" not in text, text
+    assert text == "[REDACTED]"
+
+
+@pytest.mark.parametrize("separator", ["\n", "\r"])
+def test_a_value_whose_space_is_a_line_break_is_masked(separator):
+    # shlex also splits at CR and LF. Each line has 7 characters, so it is not
+    # a value of its own (secret_values_to_mask): only the whole value masks it.
+    value = f"abcdefg{separator}hijklmn"
+    command = f"echo {value} other-secret"
+
+    text = _masked(command, [value, "other-secret"])
+
+    assert "abcdefg" not in text, text
+    assert "hijklmn" not in text, text
+
+
+def test_overlapping_occurrences_of_a_value_are_all_masked():
+    # abababab occurs at 3 places in ababababab, each one over the last.
+    command = "echo ababababab other-secret"
+
+    text = _masked(command, ["abababab", "other-secret"])
+
+    assert text == "echo '[REDACTED]' '[REDACTED]'"
+
+
 def test_a_value_that_shell_syntax_changes_fails_closed():
     # shlex drops the backslash, so the argument holds abcd-0123456789 and
     # the value is not in the arguments: only the raw text holds it.

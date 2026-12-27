@@ -78,9 +78,9 @@ def _masked_command(command_str: str, command_list: list[str], redact) -> str:
     can change a value in ``command_str`` (``shlex.quote`` writes an apostrophe
     as ``'"'"'``), so a mask of that string can miss it (Codex review of PR
     #908). A value that spans two arguments is masked in each of them (issue
-    #912). If no argument holds a value, the masked string is returned as is.
-    If a value in ``command_str`` holds a quote or a backslash, shlex can give
-    the arguments another form of it, so only ``[REDACTED]`` is returned.
+    #912). If this masks no argument, the masked string is returned as is.
+    Else, if a value in ``command_str`` holds a quote or a backslash, shlex can
+    give the arguments another form of it, so only ``[REDACTED]`` is returned.
     """
     plain = mask_secret_values(command_str, redact)
     if os.name != "posix":
