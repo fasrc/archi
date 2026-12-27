@@ -47,7 +47,7 @@
 
 ## 1. Mask the escaped spellings of each secret value
 
-- [ ] 1.1 Red then green for the escaped spellings, in ONE commit (design D1-D4). Check the
+- [x] 1.1 Red then green for the escaped spellings, in ONE commit (design D1-D4). Check the
       SHA-256 sums of both patches against "Measured" in `design.md`. Call them `<A>` =
       `openspec/changes/fix-issue-913-mask-escaped-spellings/patches/A-tests.diff` and `<B>` =
       `openspec/changes/fix-issue-913-mask-escaped-spellings/patches/B-escaped-spellings.diff`.

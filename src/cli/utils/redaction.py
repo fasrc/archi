@@ -3,7 +3,9 @@
 Compose output is free text, not a dict, so a filter on key names (for example
 ``src.evaluation.qa.redaction.redact_agent_config``) cannot find a secret in it.
 This module replaces each known secret value wherever it occurs, which is the
-model of ``src.evaluation.qa.oracle.bounded_diagnostic``.
+model of ``src.evaluation.qa.oracle.bounded_diagnostic``. It also replaces each
+escaped spelling of a value (a backslash doubled, a quote escaped), which JSON,
+Go ``%q`` and ``repr()`` print (issue #913).
 """
 
 import io
@@ -67,25 +69,53 @@ def secret_values_to_mask(values: Optional[Iterable[str]]) -> Tuple[str, ...]:
     return tuple(sorted(candidates, key=lambda value: (-len(value), value)))
 
 
+def escaped_spellings(value: str) -> Tuple[str, ...]:
+    """Return ``value`` and each spelling of it that a quoting tool can print.
+
+    JSON and Go ``%q`` (Docker prints its errors so) write each backslash as
+    two and put a backslash before each double quote. Python ``repr()``
+    writes each backslash as two, and puts a backslash before each
+    apostrophe of a value that also holds a double quote. bash ``printf %q``
+    does both, for a value with no space and no other character that the
+    shell treats as special. So each other spelling has each backslash
+    doubled, and each kind of quote with or without a backslash before it
+    (issue #913). A value with no backslash and no quote has no other
+    spelling.
+    """
+    doubled = value.replace("\\", "\\\\")
+    quoted = doubled.replace('"', '\\"')
+    spellings = (
+        value,
+        doubled,
+        quoted,
+        doubled.replace("'", "\\'"),
+        quoted.replace("'", "\\'"),
+    )
+    return tuple(dict.fromkeys(spellings))
+
+
 def mask_secret_values(text: str, values: Optional[Iterable[str]]) -> str:
     """Replace each secret value in ``text`` with ``[REDACTED]``.
 
-    Every occurrence of every value is found in the original ``text`` first.
-    Occurrences that overlap, or that lie inside each other, become one
-    ``[REDACTED]``, so no part of any value stays in the text. Two occurrences
-    side by side keep one marker each. Empty values, values that are not
-    strings, and values shorter than 8 characters (after surrounding whitespace
-    is removed) are not masked. With no value to mask, or with an empty
-    ``text``, the text comes back unchanged.
+    Every occurrence of every value, and of each escaped spelling of it
+    (``escaped_spellings``: a backslash doubled, a quote escaped), is found in
+    the original ``text`` first. Occurrences that overlap, or that lie inside
+    each other, become one ``[REDACTED]``, so no part of any value stays in
+    the text. Two occurrences side by side keep one marker each. Empty values,
+    values that are not strings, and values shorter than 8 characters (after
+    surrounding whitespace is removed) are not masked, in any spelling. With
+    no value to mask, or with an empty ``text``, the text comes back
+    unchanged.
     """
     if not text:
         return text
     spans = []
     for value in secret_values_to_mask(values):
-        start = text.find(value)
-        while start != -1:
-            spans.append((start, start + len(value)))
-            start = text.find(value, start + 1)
+        for spelling in escaped_spellings(value):
+            start = text.find(spelling)
+            while start != -1:
+                spans.append((start, start + len(spelling)))
+                start = text.find(spelling, start + 1)
     if not spans:
         return text
     spans.sort()
