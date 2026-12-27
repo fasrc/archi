@@ -16,6 +16,7 @@ import pytest
 
 from src.cli.managers import deployment_manager as dm_module
 from src.cli.managers.deployment_manager import DeploymentManager
+from src.cli.utils.command_runner import CommandRunner
 from src.cli.utils.redaction import (
     REDACTED,
     deployment_secret_values,
@@ -233,3 +234,27 @@ def test_a_failed_lookup_masks_a_go_quoted_value_in_each_log_record(
     ]
     assert masked_error in runner_debug, runner_debug
     assert not any(TELL in r.getMessage() for r in caplog.records)
+
+
+def test_a_value_across_two_arguments_stays_masked_next_to_an_escaped_spelling(
+    caplog,
+):
+    # Codex review of PR #916 (P1): an escaped spelling in one argument makes
+    # `_masked_command` take its `shlex.join` path. Before the fix of #912 (PR
+    # #914) that path showed a value that spans two arguments, with one space
+    # in place of two: `echo abc def12345 '[REDACTED]'`.
+    caplog.set_level(logging.DEBUG, logger="src.cli.utils.command_runner")
+
+    CommandRunner.run_streaming(
+        "echo abc  def12345 'ab\\\\cd-0123456789'",
+        redact=["ab\\cd-0123456789", "abc  def12345"],
+    )
+
+    commands = [
+        r.getMessage()
+        for r in caplog.records
+        if r.getMessage().startswith("Executing command:")
+    ]
+    assert commands == [
+        f"Executing command: echo '{REDACTED}' '{REDACTED}' '{REDACTED}'"
+    ]

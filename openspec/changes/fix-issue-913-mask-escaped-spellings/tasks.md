@@ -159,3 +159,11 @@
       5. `git status --porcelain` must print nothing. Then push:
          `git push origin fix/issue-913-mask-escaped-spellings`. Do NOT edit the PR body or
          title; the wrap-up updates them.
+
+## 4. Close the nightly review finding (review run, 2026-12-27)
+
+- [x] 4.1 Close the Codex P1 finding (design "Nightly review"): merge `origin/dev` `15cf5e65`
+      (PR #914) into the PR head, then pin the first example of D5. Done by the review run,
+      red then green: `test_a_value_across_two_arguments_stays_masked_next_to_an_escaped_spelling`
+      gave `1 failed, 23 passed` on `faee480f` and `24 passed` on the merge commit `77dc5b1e`;
+      the masking test files of both PRs give `91 passed`.

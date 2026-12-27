@@ -178,3 +178,15 @@ Patch C (`patches/C-post-pr-findings.diff`) closes Q1 and Q2. It changes only `t
 
 With C: the new file gives `23 passed`; the 3 files of acceptance criterion 4 plus the new file give `62 passed` (18 + 12 + 9 + 23); `<WIDE>` (27 files) gives `868 passed, 7 skipped` on the host. `grep -c "^def test_" tests/unit/test_redaction_escaped_spellings.py` gives `12`. `black` 24.10.0 and `isort` 6.0.1 are clean on the file. `git apply --check -p1` passes on `6bc6be18`.
 - SHA-256: `patches/C-post-pr-findings.diff` `32cf6d19ee8c0b7b6e3a60fb766a402de7d18148822578223f3352954a33b03d`; patched `tests/unit/test_redaction_escaped_spellings.py` `7b2b14236689a514e7871e29247fec314bb642ce0677ece209477e3d1d4159aa`.
+
+## Nightly review (review run of 2026-12-27, 07:56 EST, PR #916 head `faee480f`)
+
+PR #914 merged into `dev` as `15cf5e65`. Before that, the Codex code review of `faee480f` gave one P1 finding (`src/cli/utils/redaction.py:115`): the first example of D5. The finding is valid on the PR head alone, because the head still has the `_masked_command` of `91ea50cd`. Measured with `run_streaming` on `faee480f`: `Executing command: echo abc def12345 '[REDACTED]'`.
+
+Fix: the review run merged `origin/dev` `15cf5e65` into the PR head (merge commit `77dc5b1e`). There was no conflict: #914 changes `command_runner.py`, and this change changes `redaction.py`. So the PR head now has the fix of #912. The new test `test_a_value_across_two_arguments_stays_masked_next_to_an_escaped_spelling` pins the D5 example on the real path (`run_streaming`, the DEBUG record):
+
+- On `faee480f`: `1 failed, 23 passed`; the logged command is `echo abc def12345 '[REDACTED]'`.
+- On `77dc5b1e`: `24 passed`; the logged command is `echo '[REDACTED]' '[REDACTED]' '[REDACTED]'`.
+- The masking test files of both PRs (`<NEW>`, `test_command_runner_masked_command.py` and the 3 files of acceptance criterion 4) give `91 passed`.
+
+The first half of D5 ("Merge #914 first") is now closed. The second half (`_masked_arguments` does not search the escaped spellings) is issue #917.
