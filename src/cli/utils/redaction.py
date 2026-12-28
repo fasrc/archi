@@ -5,7 +5,10 @@ Compose output is free text, not a dict, so a filter on key names (for example
 This module replaces each known secret value wherever it occurs, which is the
 model of ``src.evaluation.qa.oracle.bounded_diagnostic``. It also replaces each
 escaped spelling of a value (a backslash doubled, a quote escaped), which JSON,
-Go ``%q`` and ``repr()`` print (issue #913).
+Go ``%q`` and ``repr()`` print (issue #913), and the forms in which these tools
+print a value that holds an ASCII control character (issue #918). A character
+that is not ASCII stays as it is in each form, so a tool that escapes such a
+character can still show the value.
 """
 
 import io
@@ -49,6 +52,49 @@ _UNTERMINATED_QUOTE = re.compile(
     r"\s*(?:export[ \t]+)?[^=#\s]+[ \t]*=[ \t]*['\"]([^\r\n]*)"
 )
 
+# The ASCII control characters: the codes 0x00-0x1f and 0x7f.
+_CONTROL_CODES = (*range(0x20), 0x7F)
+_CONTROL_CHARACTER = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def _escape_table(named: dict, other: str, quote: bool) -> dict:
+    """Return a ``str.translate`` table for the escapes of one quoting tool.
+
+    Each ASCII control character becomes its entry in ``named``, else
+    ``other`` with its code. Each backslash becomes two, and each double quote
+    gets a backslash before it when ``quote`` is true.
+    """
+    table = {code: named.get(chr(code), other.format(code)) for code in _CONTROL_CODES}
+    table[ord("\\")] = "\\\\"
+    if quote:
+        table[ord('"')] = '\\"'
+    return table
+
+
+# Go %q (strconv.Quote), as Docker prints its errors: measured with Docker
+# 29.9.2 for each of the codes 0x01-0x1f and 0x7f (issue #918).
+_GO_QUOTE = _escape_table(
+    {
+        "\a": "\\a",
+        "\b": "\\b",
+        "\f": "\\f",
+        "\n": "\\n",
+        "\r": "\\r",
+        "\t": "\\t",
+        "\v": "\\v",
+    },
+    "\\x{:02x}",
+    quote=True,
+)
+# JSON, as json.dumps writes each ASCII character.
+_JSON = _escape_table(
+    {"\b": "\\b", "\f": "\\f", "\n": "\\n", "\r": "\\r", "\t": "\\t"},
+    "\\u{:04x}",
+    quote=True,
+)
+# Python repr(), with each apostrophe as it is.
+_REPR = _escape_table({"\n": "\\n", "\r": "\\r", "\t": "\\t"}, "\\x{:02x}", quote=False)
+
 
 def secret_values_to_mask(values: Optional[Iterable[str]]) -> Tuple[str, ...]:
     """Return the distinct values that ``mask_secret_values`` replaces, longest first.
@@ -79,8 +125,18 @@ def escaped_spellings(value: str) -> Tuple[str, ...]:
     does both, for a value with no space and no other character that the
     shell treats as special. So each other spelling has each backslash
     doubled, and each kind of quote with or without a backslash before it
-    (issue #913). A value with no backslash and no quote has no other
-    spelling.
+    (issue #913).
+
+    The same tools also write each ASCII control character of a value as an
+    escape, each tool in its own way (``_GO_QUOTE``, ``_JSON``, ``_REPR``). A
+    tool writes all its escapes at once, so for a value that holds a control
+    character the full Go ``%q``, JSON and ``repr()`` forms follow, then the
+    ``repr()`` form with each apostrophe escaped, because ``repr()`` of a
+    larger text can escape it (issue #918). Each table keeps a character that
+    is not ASCII as it is, so for a value that also holds such a character,
+    the form of a tool that escapes it (``json.dumps`` escapes each one) is
+    not a spelling. A value with no backslash, no quote and no control
+    character has no other spelling.
     """
     doubled = value.replace("\\", "\\\\")
     quoted = doubled.replace('"', '\\"')
@@ -91,6 +147,14 @@ def escaped_spellings(value: str) -> Tuple[str, ...]:
         doubled.replace("'", "\\'"),
         quoted.replace("'", "\\'"),
     )
+    if _CONTROL_CHARACTER.search(value):
+        repr_form = value.translate(_REPR)
+        spellings += (
+            value.translate(_GO_QUOTE),
+            value.translate(_JSON),
+            repr_form,
+            repr_form.replace("'", "\\'"),
+        )
     return tuple(dict.fromkeys(spellings))
 
 
@@ -98,14 +162,14 @@ def mask_secret_values(text: str, values: Optional[Iterable[str]]) -> str:
     """Replace each secret value in ``text`` with ``[REDACTED]``.
 
     Every occurrence of every value, and of each escaped spelling of it
-    (``escaped_spellings``: a backslash doubled, a quote escaped), is found in
-    the original ``text`` first. Occurrences that overlap, or that lie inside
-    each other, become one ``[REDACTED]``, so no part of any value stays in
-    the text. Two occurrences side by side keep one marker each. Empty values,
-    values that are not strings, and values shorter than 8 characters (after
-    surrounding whitespace is removed) are not masked, in any spelling. With
-    no value to mask, or with an empty ``text``, the text comes back
-    unchanged.
+    (``escaped_spellings``: a backslash doubled, a quote escaped, a control
+    character escaped), is found in the original ``text`` first. Occurrences
+    that overlap, or that lie inside each other, become one ``[REDACTED]``, so
+    no part of any value stays in the text. Two occurrences side by side keep
+    one marker each. Empty values, values that are not strings, and values
+    shorter than 8 characters (after surrounding whitespace is removed) are
+    not masked, in any spelling. With no value to mask, or with an empty
+    ``text``, the text comes back unchanged.
     """
     if not text:
         return text
