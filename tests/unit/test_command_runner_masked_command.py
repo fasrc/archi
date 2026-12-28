@@ -337,8 +337,10 @@ def test_an_argument_with_the_repr_spelling_of_a_value_is_masked():
 )
 def test_a_json_spelling_next_to_a_value_across_arguments_is_masked(value):
     # The value across two arguments makes the command quoted again with
-    # shlex.join. It writes an apostrophe as '"'"', so the mask of that text
-    # does not find the JSON spelling of the second value.
+    # shlex.join. It writes an apostrophe as '"'"', so before issue #917 the
+    # mask of that text did not find the JSON spelling of the first value (the
+    # second case). With no apostrophe (the first case) the mask found it
+    # before too: the case pins that no fail-closed rule fires on it.
     spelling = json.dumps(value)[1:-1]
     command = f"echo {shlex.quote(spelling)} alpha123 bravo456"
 
@@ -476,6 +478,65 @@ def test_a_spelling_that_shell_quoting_writes_part_of_fails_closed(value):
 
     assert "23456789" not in text, text
     assert text == "[REDACTED]"
+
+
+@pytest.mark.parametrize(
+    "command, redact",
+    [
+        pytest.param(
+            'echo "pa\\\\\\\\ss-0123456789" other-secret',
+            ["'pa\\ss-0123456789' '", "pa\\ss-01", "other-secret"],
+            id="before-a-masked-argument",
+        ),
+        pytest.param(
+            'echo other-secret "pa\\\\\\\\ss-0123456789"',
+            ["' 'pa\\ss-0123456789'", "pa\\ss-01", "other-secret"],
+            id="after-a-masked-argument",
+        ),
+        pytest.param(
+            "echo secret01 'zz\\\\yy-0123456789'",
+            ["' 'zz\\yy-0123456789", "secret01", "zz\\yy-01"],
+            id="after-a-masked-word",
+        ),
+    ],
+)
+def test_a_spelling_across_the_quotes_of_a_masked_argument_fails_closed(
+    command, redact
+):
+    # shlex.join writes a masked argument in single quotes ('[REDACTED]'), also
+    # an argument that it writes with no quotes when it is not masked
+    # (other-secret, secret01). So only the masked arguments quoted again hold
+    # the doubled spelling of the longest value, across those quotes. The
+    # shorter value masks a part of the argument, so the mask of the masked
+    # arguments quoted again does not find the longest one.
+    text = _masked(command, redact)
+
+    assert "23456789" not in text, text
+    assert text == "[REDACTED]"
+
+
+def test_the_logged_command_masks_a_spelling_across_the_quotes_of_a_masked_word(
+    caplog,
+):
+    caplog.set_level(logging.DEBUG, logger=LOGGER)
+
+    CommandRunner.run_streaming(
+        "echo secret01 'zz\\\\yy-0123456789'",
+        redact=["' 'zz\\yy-0123456789", "secret01", "zz\\yy-01"],
+    )
+
+    line = _logged_command(caplog)
+    assert "23456789" not in line, line
+
+
+def test_a_spelling_with_an_apostrophe_and_no_masked_argument_is_logged_as_written():
+    # The arguments quoted again hold the doubled spelling of the value, but no
+    # argument holds a spelling of it (the arguments hold no apostrophe). So
+    # the raw command is masked, as before (issue #912): the fail-closed rules
+    # apply only after an argument is masked.
+    command = 'echo "pa\\\\\\\\ss-0123456789" other'
+
+    assert _masked(command, ["'pa\\ss-0123456789'"]) == command
 
 
 def test_the_logged_command_masks_the_doubled_spelling_of_a_value(caplog):

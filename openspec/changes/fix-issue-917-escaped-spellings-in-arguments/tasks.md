@@ -143,7 +143,7 @@
 
 ## 3. Close the post-PR verification findings (ultracode wrap-up, 2026-12-28)
 
-- [ ] 3.1 Red then green for the post-PR findings P1-P3 (design "Post-PR review"), in ONE
+- [x] 3.1 Red then green for the post-PR findings P1-P3 (design "Post-PR review"), in ONE
       commit, then push. Call `<C>` =
       `openspec/changes/fix-issue-917-escaped-spellings-in-arguments/patches/C-post-pr-tests.diff`
       and `<D>` =
