@@ -197,3 +197,6 @@
 - [x] 4.3 Add the 2 cases with a bracket inside a spelling (design "Post-PR review 2", round
       2), in ONE commit through the hook. Against mutant MP: `2 failed, 197 passed`. On the
       code: `199 passed`.
+- [x] 4.4 Fail closed on a bracket only across a marker (design "Post-PR review 2", round 2),
+      in ONE commit through the hook. Red: `2 failed` (the in-place cases). Green: `205
+      passed`. Random comparisons: 0 new leaks in all three.

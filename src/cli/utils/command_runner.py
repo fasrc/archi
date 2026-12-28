@@ -159,6 +159,21 @@ def _masked_arguments(
     return masked
 
 
+def _overlaps_a_marker(text: str, markers: list, spelling: str) -> bool:
+    """Return True if an occurrence of ``spelling`` in ``text`` overlaps a marker.
+
+    ``markers`` holds the span of each ``[REDACTED]`` in ``text``. Each
+    occurrence is checked, also one that overlaps an earlier one.
+    """
+    start = text.find(spelling)
+    while start != -1:
+        end = start + len(spelling)
+        if any(left < end and start < right for left, right in markers):
+            return True
+        start = text.find(spelling, start + 1)
+    return False
+
+
 def _masked_command(command_str: str, command_list: list[str], redact) -> str:
     """Return ``command_str`` for a log or an error, each ``redact`` value masked.
 
@@ -178,7 +193,9 @@ def _masked_command(command_str: str, command_list: list[str], redact) -> str:
     in quotes, also one that it writes with no quotes when it is not masked.
     The arguments with only each value itself masked also hold the brackets
     of each ``[REDACTED]`` marker, so a spelling with ``[`` or ``]`` across a
-    marker there also returns only ``[REDACTED]`` (issue #920).
+    marker there also returns only ``[REDACTED]`` (issue #920). A spelling
+    with a bracket that no marker touches is in an argument as written, and
+    is masked in place.
     """
     plain = mask_secret_values(command_str, redact)
     if os.name != "posix":
@@ -199,9 +216,14 @@ def _masked_command(command_str: str, command_list: list[str], redact) -> str:
             _masked_arguments(command_list, redact, command_str, every_spelling=False)
         ),
     )
+    marked = requoted[1]
+    markers = [found.span() for found in re.finditer(re.escape(REDACTED), marked)]
     if any(
-        any(mark in spelling for mark in marks) and spelling in text
-        for text, marks in zip(requoted, ("'", "'[]"))
+        ("'" in spelling and any(spelling in text for text in requoted))
+        or (
+            ("[" in spelling or "]" in spelling)
+            and _overlaps_a_marker(marked, markers, spelling)
+        )
         for value in redact
         for spelling in escaped_spellings(value)
     ):

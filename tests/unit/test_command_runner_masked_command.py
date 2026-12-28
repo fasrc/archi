@@ -11,6 +11,7 @@ The arguments are also searched for each escaped spelling of a value (issue
 
 import json
 import logging
+import re
 import shlex
 import subprocess
 from types import SimpleNamespace
@@ -18,7 +19,11 @@ from types import SimpleNamespace
 import pytest
 
 from src.cli.utils import command_runner
-from src.cli.utils.command_runner import CommandRunner, _masked_command
+from src.cli.utils.command_runner import (
+    CommandRunner,
+    _masked_command,
+    _overlaps_a_marker,
+)
 from src.cli.utils.redaction import secret_values_to_mask
 
 LOGGER = "src.cli.utils.command_runner"
@@ -624,3 +629,50 @@ def test_a_value_with_a_bracket_in_one_argument_is_masked_in_place():
     text = _masked("docker run -e TOKEN='ab]cd-0123456789' img", ["ab]cd-0123456789"])
 
     assert text == "docker run -e 'TOKEN=[REDACTED]' img"
+
+
+@pytest.mark.parametrize(
+    "command, redact, expected",
+    [
+        pytest.param(
+            "docker run -e 'TOKEN=ab\\\\cd]ef-0123456789' -e OTHER=other-secret img",
+            ["ab\\cd]ef-0123456789", "other-secret"],
+            "docker run -e 'TOKEN=[REDACTED]' -e 'OTHER=[REDACTED]' img",
+            id="a-closing-bracket",
+        ),
+        pytest.param(
+            "docker run -e 'TOKEN=ab\\\\cd[ef-0123456789' -e OTHER=other-secret img",
+            ["ab\\cd[ef-0123456789", "other-secret"],
+            "docker run -e 'TOKEN=[REDACTED]' -e 'OTHER=[REDACTED]' img",
+            id="an-opening-bracket",
+        ),
+    ],
+)
+def test_a_spelling_with_a_bracket_that_no_marker_touches_is_masked_in_place(
+    command, redact, expected
+):
+    # The arguments with only each value itself masked hold the doubled
+    # spelling of the first value, with its own bracket, as written: no marker
+    # touches it, so masking it in place shows nothing. origin/dev gives the
+    # same text (Codex review of PR #919, round 2).
+    assert _masked(command, redact) == expected
+
+
+@pytest.mark.parametrize(
+    "text, spelling, overlaps",
+    [
+        pytest.param("x[a[a[REDACTED]", "[a[", True, id="only-a-later-occurrence"),
+        pytest.param("ab]c[REDACTED]", "ab]c", False, id="ends-where-a-marker-starts"),
+        pytest.param("[REDACTED]ab]c", "ab]c", False, id="starts-where-a-marker-ends"),
+        pytest.param("[REDACTE]ab]c", "]ab]c", False, id="no-marker"),
+    ],
+)
+def test_a_marker_overlap_checks_each_occurrence_and_not_a_touch(
+    text, spelling, overlaps
+):
+    # Each occurrence counts, also one that overlaps an earlier one: in the
+    # first case only the second occurrence reaches the marker. A spelling
+    # next to a marker shares no character with it, so it is masked in place.
+    markers = [found.span() for found in re.finditer(re.escape("[REDACTED]"), text)]
+
+    assert _overlaps_a_marker(text, markers, spelling) is overlaps
