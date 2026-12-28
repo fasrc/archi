@@ -57,6 +57,8 @@ The refuter pass found a second way that D1 shows a value that `origin/dev` hide
 
 Rule (patched `:188-194`): on the `shlex.join` path, after D3, if `shlex.join(command_list)` holds a spelling of a value that holds an apostrophe, `_masked_command` returns `[REDACTED]`. Why this covers the case: `shlex.join` writes an apostrophe of an argument only as `'"'"'`, and puts each argument that needs quotes in apostrophes. A spelling that `shlex.join(command_list)` holds, but that no one argument holds, must cover one of those apostrophes (or only the one joining space, which D1 handles with the arguments). So it holds an apostrophe. The rule checks each spelling, not the value only (mutant R2: the doubled spelling `'pa\\ss-0123456789'` of the value `'pa\ss-0123456789'` is the case). It does not check a spelling with no apostrophe (mutant R3 fails 10 tests, among them the issue's second acceptance criterion). The refuter's targeted random comparison (seed 5, 72,507 commands, values cut from the text that `shlex.join` writes) gave 12 new leaks without the rule and 0 with it.
 
+The masked arguments quoted again also hold the brackets of each `[REDACTED]` marker, so `origin/dev` can also hide a value by its last step across the bracket of a marker. The second text of D3a (patch D, "Post-PR review") therefore checks a spelling with `'`, `[` or `]`; the first text stays on `'` only (issue #920, "Post-PR review 2").
+
 ### D4. The tests
 
 `tests/unit/test_command_runner_masked_command.py` gets 15 test functions (19 cases) at its end, after `test_a_command_with_no_value_is_logged_as_written`; patch A adds them, and `import json` and 2 lines of the module docstring. The file has 18 test functions on `2a67c329` and 33 after A. The new file `tests/unit/test_command_runner_kept_characters.py` (1 function, 6 cases) comes with patch B, because it imports `_kept_characters`, which does not exist before B; in patch A it would make the whole file fail with `ImportError`, not `AssertionError`. So its 6 cases never run red.
@@ -271,3 +273,27 @@ Not in this change.
   `2770741ed9de3d0f2e3f5c583aaacb2d4949cd90d5ff8fdc6b3d829a6a83695a` and
   `tests/unit/test_command_runner_masked_command.py`
   `b25f9de7f8e13428a34b492271e4fa7d1e6b30051682ca59bb91b9cc85ec2987`.
+
+## Post-PR review 2 (issue #920, 4AM review run, 2026-12-28, PR #919 head `16f6c83c`)
+
+The second wrap-up of the 2026-12-28 nightly found two findings after its one extra loop cycle and filed them as issue #920. The 4AM review run fixed them on the PR head.
+
+**F1 [high]. D3a missed a value across the bracket of a marker.** The masked arguments that `origin/dev` quotes again hold `[REDACTED]` markers. A value that starts with `]` or ends with `[` can match there only across a marker, so `origin/dev` hides its tail by its last mask. D1 masks a spelling of a shorter value first, so the match breaks:
+
+| Command | Values | `origin/dev` | `16f6c83c` |
+|---|---|---|---|
+| `echo 'secretAAA\\ss-ab1234567890'` | `secretAAA`, `AA\ss-ab`, `]\\ss-ab1234567890` | `echo '[REDACTED[REDACTED]'` | `echo '[REDACTED]1234567890'` |
+| `echo '1234567890ab\\ss-secretAAA'` | `secretAAA`, `ab\ss-se`, `1234567890ab\\ss-[` | `echo '[REDACTED]REDACTED]'` | `echo '1234567890[REDACTED]'` |
+
+**Fix:** the second text of D3a checks each spelling with `'`, `[` or `]`. The first text stays on `'` only: with brackets there too (mutant MG), a secret with its own bracket hides the whole command (`docker run -e TOKEN='ab]cd-0123456789' img` gives `[REDACTED]`, where `origin/dev` and the fix give `docker run -e 'TOKEN=[REDACTED]' img`).
+
+**T1 [medium]. No test held the whitespace rule of the second D3a text.** Mutants ME (the second call passes `""` for `command_str`), MB (the `every_spelling=False` path drops the `text in unquoted` check) and MA (`held` from `escaped_spellings(value)` in both modes) passed all tests. Two more cases of `test_a_spelling_across_the_quotes_of_a_masked_argument_fails_closed` kill them.
+
+**Tests:** 4 more cases of `test_a_spelling_across_the_quotes_of_a_masked_argument_fails_closed` (2 for F1, 2 for T1) and `test_a_value_with_a_bracket_in_one_argument_is_masked_in_place` (kills MG). 37 test functions in the file.
+
+**Measured (host, 9 masking test files):**
+
+- Tests only, on `16f6c83c`: `2 failed, 193 passed` (the 2 F1 cases, each an `AssertionError`). Tests and code: `195 passed`.
+- Mutants on the fixed code: ME `1 failed`, MB `1 failed`, MA `1 failed`, MF (no brackets) `2 failed`, MG (brackets in both texts) `1 failed`.
+- Targeted random comparison against `origin/dev` (values cut across a marker bracket, seed 41, 50,000 commands): 437 new leaks on `16f6c83c`, 0 with the fix, 0 exceptions.
+- General random comparison (seed 32, 100,000 commands): 0 new leaks, 0 exceptions.

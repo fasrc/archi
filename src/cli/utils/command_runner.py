@@ -176,6 +176,9 @@ def _masked_command(command_str: str, command_list: list[str], redact) -> str:
     quote that ``shlex.join`` wrote, so a mask of the masked arguments quoted
     again can miss it (issue #917). ``shlex.join`` writes each masked argument
     in quotes, also one that it writes with no quotes when it is not masked.
+    The arguments with only each value itself masked also hold the brackets
+    of each ``[REDACTED]`` marker, so a spelling with ``[`` or ``]`` across a
+    marker there also returns only ``[REDACTED]`` (issue #920).
     """
     plain = mask_secret_values(command_str, redact)
     if os.name != "posix":
@@ -197,10 +200,10 @@ def _masked_command(command_str: str, command_list: list[str], redact) -> str:
         ),
     )
     if any(
-        "'" in spelling and spelling in text
+        any(mark in spelling for mark in marks) and spelling in text
+        for text, marks in zip(requoted, ("'", "'[]"))
         for value in redact
         for spelling in escaped_spellings(value)
-        for text in requoted
     ):
         return REDACTED
     return mask_secret_values(shlex.join(masked), redact)

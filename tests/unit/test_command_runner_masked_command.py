@@ -498,6 +498,26 @@ def test_a_spelling_that_shell_quoting_writes_part_of_fails_closed(value):
             ["' 'zz\\yy-0123456789", "secret01", "zz\\yy-01"],
             id="after-a-masked-word",
         ),
+        pytest.param(
+            "echo ab\\ \\ cd-01234 ab cd-01234 'zz\\\\yy-0123456789'",
+            ["ab  cd-01234", "' 'zz\\yy-0123456789", "zz\\yy-01"],
+            id="after-a-value-across-arguments-with-other-whitespace",
+        ),
+        pytest.param(
+            "echo 'ab\\\"  cd-01234' tail-0123456789 'ab\"' cd-01234 other-secret",
+            ['ab"  cd-01234', "6789 'ab\"' cd-01234 '", "other-secret"],
+            id="across-a-value-held-only-in-an-escaped-spelling",
+        ),
+        pytest.param(
+            "echo 'secretAAA\\\\ss-ab1234567890'",
+            ["secretAAA", "AA\\ss-ab", "]\\\\ss-ab1234567890"],
+            id="after-the-bracket-of-a-marker",
+        ),
+        pytest.param(
+            "echo '1234567890ab\\\\ss-secretAAA'",
+            ["secretAAA", "ab\\ss-se", "1234567890ab\\\\ss-["],
+            id="before-the-bracket-of-a-marker",
+        ),
     ],
 )
 def test_a_spelling_across_the_quotes_of_a_masked_argument_fails_closed(
@@ -508,7 +528,9 @@ def test_a_spelling_across_the_quotes_of_a_masked_argument_fails_closed(
     # (other-secret, secret01). So only the masked arguments quoted again hold
     # the doubled spelling of the longest value, across those quotes. The
     # shorter value masks a part of the argument, so the mask of the masked
-    # arguments quoted again does not find the longest one.
+    # arguments quoted again does not find the longest one. The masked
+    # arguments also hold the brackets of each [REDACTED] marker, so origin/dev
+    # also hides a value across the bracket of a marker (issue #920).
     text = _masked(command, redact)
 
     assert "23456789" not in text, text
@@ -560,3 +582,11 @@ def test_the_time_limit_error_masks_the_doubled_spelling_of_a_value():
 
     text = str(error.value)
     assert "0123456789" not in text, text
+
+
+def test_a_value_with_a_bracket_in_one_argument_is_masked_in_place():
+    # Only the arguments with each value itself masked can hold a marker
+    # bracket. A value with its own bracket in an argument is masked in place.
+    text = _masked("docker run -e TOKEN='ab]cd-0123456789' img", ["ab]cd-0123456789"])
+
+    assert text == "docker run -e 'TOKEN=[REDACTED]' img"

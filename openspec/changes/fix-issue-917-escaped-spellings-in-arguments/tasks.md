@@ -183,3 +183,10 @@
       5. `git status --porcelain` must print nothing. Then push:
          `git push origin fix/issue-917-escaped-spellings-in-arguments`. Do NOT edit the PR
          body or title; the wrap-up updates them.
+
+## 4. Close issue #920 (4AM review run, 2026-12-28)
+
+- [x] 4.1 Red then green for F1 and T1 of issue #920 (design "Post-PR review 2"), in ONE
+      commit through the hook. Red on `16f6c83c`: `2 failed, 193 passed` on the 9 masking
+      test files. Green: `195 passed`. Mutants ME, MB, MA, MF and MG each fail at least 1
+      test. Add `Closes #920` to the PR body and check `closingIssuesReferences`.
