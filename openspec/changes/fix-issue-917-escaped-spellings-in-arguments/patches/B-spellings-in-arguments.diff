@@ -1,0 +1,180 @@
+diff --git a/src/cli/utils/command_runner.py b/src/cli/utils/command_runner.py
+index ab90935d..dd4fa9f2 100644
+--- a/src/cli/utils/command_runner.py
++++ b/src/cli/utils/command_runner.py
+@@ -8,6 +8,7 @@ from typing import Iterable, Optional, Tuple
+ 
+ from src.cli.utils.redaction import (
+     REDACTED,
++    escaped_spellings,
+     mask_secret_values,
+     secret_values_to_mask,
+ )
+@@ -47,6 +48,62 @@ def _unquoted(command_str: str) -> str:
+     return "".join(lexer)
+ 
+ 
++def _kept_characters(command_str: str) -> list[bool]:
++    """Return, for each character of ``command_str``, whether shlex keeps it.
++
++    ``shlex.split`` drops each quote that opens or closes a quoted part, and
++    the backslash of an escape: outside quotes each backslash escapes the next
++    character, in double quotes only a backslash before ``"`` or ``\\``. It
++    keeps each other character, in order, as ``_unquoted`` returns them.
++    """
++    kept = [True] * len(command_str)
++    quote = ""
++    index = 0
++    while index < len(command_str):
++        character = command_str[index]
++        if quote == "'":
++            if character == quote:
++                kept[index] = False
++                quote = ""
++        elif character == "\\" and (
++            not quote or command_str[index + 1 : index + 2] in ('"', "\\")
++        ):
++            kept[index] = False
++            index += 1
++        elif character == quote or (not quote and character in "'\""):
++            kept[index] = False
++            quote = "" if quote else character
++        index += 1
++    return kept
++
++
++def _a_spelling_changes(command_str: str, redact) -> bool:
++    """Return True if shlex gives a spelling of a value in ``command_str`` another form.
++
++    Each occurrence in ``command_str`` of each escaped spelling of each value,
++    other than the value itself, is checked: if the characters that shlex
++    keeps of it are not a spelling of that value, the arguments hold it in a
++    form that ``_masked_arguments`` does not look for (issue #917). Each
++    escaped spelling holds a backslash; ``_masked_command`` checks the value.
++    """
++    kept = _kept_characters(command_str)
++    for value in redact:
++        spellings = escaped_spellings(value)
++        for spelling in spellings[1:]:
++            start = command_str.find(spelling)
++            while start != -1:
++                end = start + len(spelling)
++                shown = "".join(
++                    character
++                    for character, keep in zip(command_str[start:end], kept[start:end])
++                    if keep
++                )
++                if shown not in spellings:
++                    return True
++                start = command_str.find(spelling, start + 1)
++    return False
++
++
+ def _masked_arguments(command_list: list[str], redact, command_str: str) -> list[str]:
+     """Return ``command_list`` with each ``redact`` value masked, also across arguments.
+ 
+@@ -57,24 +114,31 @@ def _masked_arguments(command_list: list[str], redact, command_str: str) -> list
+     of a value), each run of whitespace of the value matches any run of
+     whitespace: shlex ends an argument at a run outside quotes, a run in
+     quotes stays in the argument, and an empty argument adds a joining
+-    space. Each run of the characters of a found value in an argument
++    space. Each escaped spelling of a value (``escaped_spellings``: a
++    backslash doubled, a quote escaped, as JSON, Go ``%q`` and ``repr()``
++    print it) is looked for in the same way, and the whitespace rule applies
++    to each spelling when the command holds any spelling of the value (issue
++    #917). Each run of the characters of a found value in an argument
+     becomes ``[REDACTED]``.
+     """
+     joined = " ".join(command_list)
+     hidden = [False] * len(joined)
+     unquoted = _unquoted(command_str)
+     for value in redact:
+-        if value in command_str or value in unquoted:
+-            parts = _SPLIT_WHITESPACE.split(value)
+-            pattern = _SPLIT_WHITESPACE.pattern.join(map(re.escape, parts))
+-        else:
+-            pattern = re.escape(value)
+-        search = re.compile(pattern).search
+-        found = search(joined)
+-        while found:
+-            start, end = found.span()
+-            hidden[start:end] = [True] * (end - start)
+-            found = search(joined, start + 1)
++        spellings = escaped_spellings(value)
++        held = any(text in command_str or text in unquoted for text in spellings)
++        for spelling in spellings:
++            if held:
++                parts = _SPLIT_WHITESPACE.split(spelling)
++                pattern = _SPLIT_WHITESPACE.pattern.join(map(re.escape, parts))
++            else:
++                pattern = re.escape(spelling)
++            search = re.compile(pattern).search
++            found = search(joined)
++            while found:
++                start, end = found.span()
++                hidden[start:end] = [True] * (end - start)
++                found = search(joined, start + 1)
+     masked = []
+     offset = 0
+     for argument in command_list:
+@@ -102,6 +166,11 @@ def _masked_command(command_str: str, command_list: list[str], redact) -> str:
+     #912). If this masks no argument, the masked string is returned as is.
+     Else, if a value in ``command_str`` holds a quote or a backslash, shlex can
+     give the arguments another form of it, so only ``[REDACTED]`` is returned.
++    The same is true if shlex gives an escaped spelling of a value in
++    ``command_str`` a form that is not a spelling of it, and if the arguments
++    quoted again hold a spelling with an apostrophe: such a spelling holds a
++    quote that ``shlex.join`` wrote, so a mask of the masked arguments quoted
++    again can miss it (issue #917).
+     """
+     plain = mask_secret_values(command_str, redact)
+     if os.name != "posix":
+@@ -114,6 +183,15 @@ def _masked_command(command_str: str, command_list: list[str], redact) -> str:
+         for value in redact
+     ):
+         return REDACTED
++    if _a_spelling_changes(command_str, redact):
++        return REDACTED
++    requoted = shlex.join(command_list)
++    if any(
++        "'" in spelling and spelling in requoted
++        for value in redact
++        for spelling in escaped_spellings(value)
++    ):
++        return REDACTED
+     return mask_secret_values(shlex.join(masked), redact)
+ 
+ 
+diff --git a/tests/unit/test_command_runner_kept_characters.py b/tests/unit/test_command_runner_kept_characters.py
+new file mode 100644
+index 00000000..990a8ce2
+--- /dev/null
++++ b/tests/unit/test_command_runner_kept_characters.py
+@@ -0,0 +1,27 @@
++"""``_kept_characters`` marks the characters that shlex keeps (issue #917).
++
++``_masked_command`` uses it to see the form that shlex gives an escaped
++spelling of a secret value in the raw command. It must agree with
++``_unquoted``, which reads the command with the shlex lexer itself.
++"""
++
++import pytest
++
++from src.cli.utils.command_runner import _kept_characters, _unquoted
++
++
++@pytest.mark.parametrize(
++    "command",
++    [
++        "echo 'a b'\"c d\"",
++        'echo "x\\\\y\\"z\\\'w\\$v"',
++        "echo a\\ b\\'c\\\"d\\\\e",
++        "echo '' \"\" 'it'\"'\"'s'",
++        "echo \"a 'b' c\" 'd \"e\" f'",
++        "echo 'a\\\\b\\'",
++    ],
++)
++def test_the_kept_characters_are_the_text_that_shlex_reads(command):
++    kept = _kept_characters(command)
++
++    assert "".join(c for c, keep in zip(command, kept) if keep) == _unquoted(command)

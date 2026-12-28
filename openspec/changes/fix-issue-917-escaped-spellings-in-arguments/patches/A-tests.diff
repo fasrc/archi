@@ -1,0 +1,213 @@
+diff --git a/tests/unit/test_command_runner_masked_command.py b/tests/unit/test_command_runner_masked_command.py
+index 96d083d5..c1c812ca 100644
+--- a/tests/unit/test_command_runner_masked_command.py
++++ b/tests/unit/test_command_runner_masked_command.py
+@@ -5,8 +5,11 @@ text in the ``subprocess.TimeoutExpired`` that it raises. PR #908 built that tex
+ from the arguments, each one masked, then quoted again with ``shlex.join``. The
+ new quotes changed the text between two arguments, so a value that spans two
+ arguments was not found any more, but the mask of the raw command found it.
++The arguments are also searched for each escaped spelling of a value (issue
++#917).
+ """
+ 
++import json
+ import logging
+ import shlex
+ import subprocess
+@@ -303,3 +306,196 @@ def test_off_posix_the_raw_command_is_masked(monkeypatch):
+ )
+ def test_a_command_with_no_value_is_logged_as_written(command, redact):
+     assert _masked(command, redact) == command
++
++
++def test_an_argument_with_the_doubled_spelling_of_a_value_is_masked():
++    # JSON, Go %q and repr() write each backslash as two. In double quotes the
++    # shell reads four backslashes as two, so the argument holds that
++    # spelling, and neither the raw command nor the argument holds the value
++    # (issue #917).
++    command = 'echo "pa\\\\\\\\ss-0123456789"'
++
++    assert _masked(command, ["pa\\ss-0123456789"]) == "echo '[REDACTED]'"
++
++
++def test_an_argument_with_the_repr_spelling_of_a_value_is_masked():
++    # repr() puts a backslash before the apostrophe of a value that also holds
++    # a double quote. shlex.quote writes that apostrophe as '"'"', so the raw
++    # command does not hold the spelling either.
++    value = "ab'cd\"ef-0123456789"
++    command = f"echo {shlex.quote(repr(value)[1:-1])}"
++
++    assert _masked(command, [value]) == "echo '[REDACTED]'"
++
++
++@pytest.mark.parametrize(
++    "value",
++    [
++        pytest.param('ab\\cd"ef-0123456789', id="a-backslash-and-a-quote"),
++        pytest.param("ab\\cd'ef-0123456789", id="a-backslash-and-an-apostrophe"),
++    ],
++)
++def test_a_json_spelling_next_to_a_value_across_arguments_is_masked(value):
++    # The value across two arguments makes the command quoted again with
++    # shlex.join. It writes an apostrophe as '"'"', so the mask of that text
++    # does not find the JSON spelling of the second value.
++    spelling = json.dumps(value)[1:-1]
++    command = f"echo {shlex.quote(spelling)} alpha123 bravo456"
++
++    text = _masked(command, [value, "alpha123 bravo456"])
++
++    assert text == "echo '[REDACTED]' '[REDACTED]' '[REDACTED]'"
++
++
++@pytest.mark.parametrize(
++    "command",
++    [
++        pytest.param("echo 'pa\\\\ss'  word-01234", id="a-quoted-part"),
++        pytest.param("echo pa\\\\\\\\ss  word-01234", id="escaped-backslashes"),
++    ],
++)
++def test_the_escaped_spelling_of_a_value_across_two_arguments_is_masked(command):
++    # Only the doubled spelling of the value is in the command, so its run of
++    # two spaces must also match the one space that joins the arguments.
++    text = _masked(command, ["pa\\ss  word-01234"])
++
++    assert text == "echo '[REDACTED]' '[REDACTED]'"
++
++
++def test_a_value_in_the_command_masks_each_spelling_with_any_whitespace():
++    # Once shlex removes the escapes, the command holds the value. So each run
++    # of whitespace of each spelling matches any run, also for the escaped
++    # spelling that the command holds with a tab in place of two spaces.
++    command = "echo ab\\\"cd\\ \\ e-0123 'ab\\\"cd'\te-0123"
++
++    text = _masked(command, ['ab"cd  e-0123'])
++
++    assert text == "echo '[REDACTED]' '[REDACTED]' '[REDACTED]'"
++
++
++def test_a_command_with_only_the_one_space_form_of_a_spelling_is_logged_as_written():
++    # The doubled spelling has one space where the value has two, so the
++    # command holds no spelling of the value, as for a value with no escape.
++    command = "echo 'pa\\\\ss' word-01234"
++
++    assert _masked(command, ["pa\\ss  word-01234"]) == command
++
++
++def test_a_value_that_shell_syntax_changes_next_to_its_doubled_spelling_fails_closed():
++    # The doubled spelling in the second argument is masked, so the command is
++    # quoted again. shlex drops the backslash of the first occurrence, so the
++    # fail-closed rule alone hides it.
++    command = "echo ab\\cd-0123456789 'ab\\\\cd-0123456789'"
++
++    text = _masked(command, ["ab\\cd-0123456789"])
++
++    assert "0123456789" not in text, text
++    assert text == "[REDACTED]"
++
++
++@pytest.mark.parametrize(
++    "command",
++    [
++        pytest.param(
++            'echo "a\\\\b\\\'c-0123456789" other-secret', id="in-double-quotes"
++        ),
++        pytest.param(
++            "echo a\\\\b\\'c-0123456789 \"a\\\\b\\'c-0123456789\" other-secret",
++            id="the-second-occurrence-in-double-quotes",
++        ),
++    ],
++)
++def test_a_spelling_that_shell_syntax_changes_fails_closed(command):
++    # The command holds the printf %q spelling a\\b\'c of the value. In double
++    # quotes shlex keeps the backslash before the apostrophe, so the argument
++    # a\b\'c is no spelling of the value. Outside quotes it gives the value.
++    text = _masked(command, ["a\\b'c-0123456789", "other-secret"])
++
++    assert "0123456789" not in text, text
++    assert text == "[REDACTED]"
++
++
++def test_a_spelling_changed_next_to_an_argument_with_another_spelling_fails_closed():
++    # The second argument holds the doubled spelling of the second value, so
++    # it is masked and the command is quoted again. shlex gives the escaped
++    # spelling of the first value as ab"cd, which is no spelling of it, so the
++    # command fails closed. Before the fix the raw mask showed the second value.
++    command = 'echo ab\\"\'c\'d-0123456789 "pa\\\\\\\\ss-0123456789"'
++
++    text = _masked(command, ["ab\"'c'd-0123456789", "pa\\ss-0123456789"])
++
++    assert "0123456789" not in text, text
++    assert text == "[REDACTED]"
++
++
++def test_a_spelling_that_shlex_gives_as_the_value_is_masked_in_place():
++    # In double quotes shlex reads the doubled spelling as the value, which
++    # the argument then holds, so the command does not fail closed.
++    command = 'echo "ab\\\\cd-0123456789" alpha123 bravo456'
++
++    text = _masked(command, ["ab\\cd-0123456789", "alpha123 bravo456"])
++
++    assert text == "echo '[REDACTED]' '[REDACTED]' '[REDACTED]'"
++
++
++def test_a_spelling_that_a_single_quote_ends_fails_closed():
++    # In single quotes a backslash is kept, so the quote after it ends the
++    # quoted part: shlex gives vb\9348339955, which is no spelling of the value.
++    command = "echo 'vb\\'9348339955' vb\\'9348339955 alpha123 bravo456"
++
++    text = _masked(command, ["vb'9348339955", "alpha123 bravo456"])
++
++    assert "9348339955" not in text, text
++    assert text == "[REDACTED]"
++
++
++def test_a_changed_spelling_with_no_masked_argument_is_masked_in_the_raw_text():
++    # No argument holds a spelling of the value, so the raw command is masked,
++    # as before (issue #912): the fail-closed rules apply only after an
++    # argument is masked.
++    command = 'echo "a\\\\b\\\'c-0123456789"'
++
++    assert _masked(command, ["a\\b'c-0123456789"]) == 'echo "[REDACTED]"'
++
++
++@pytest.mark.parametrize(
++    "value",
++    [
++        pytest.param("'pa\\\\ss-0123456789'", id="the-value"),
++        pytest.param("'pa\\ss-0123456789'", id="its-doubled-spelling"),
++    ],
++)
++def test_a_spelling_that_shell_quoting_writes_part_of_fails_closed(value):
++    # shlex.join writes the argument pa\\ss-0123456789 in single quotes, so the
++    # quoted text holds the value, or its doubled spelling, with the quotes of
++    # the value. The shorter value masks a part of the argument, so the mask
++    # of the masked arguments quoted again does not find the longer one.
++    command = 'echo "pa\\\\\\\\ss-0123456789" other-secret'
++
++    text = _masked(command, [value, "pa\\ss-01", "other-secret"])
++
++    assert "23456789" not in text, text
++    assert text == "[REDACTED]"
++
++
++def test_the_logged_command_masks_the_doubled_spelling_of_a_value(caplog):
++    caplog.set_level(logging.DEBUG, logger=LOGGER)
++
++    CommandRunner.run_streaming(
++        'echo "pa\\\\\\\\ss-0123456789"', redact=["pa\\ss-0123456789"]
++    )
++
++    line = _logged_command(caplog)
++    assert "0123456789" not in line, line
++
++
++def test_the_time_limit_error_masks_the_doubled_spelling_of_a_value():
++    with pytest.raises(subprocess.TimeoutExpired) as error:
++        CommandRunner.run_streaming(
++            "sh -c 'sleep 5' \"pa\\\\\\\\ss-0123456789\"",
++            redact=["pa\\ss-0123456789"],
++            timeout=0.3,
++        )
++
++    text = str(error.value)
++    assert "0123456789" not in text, text
