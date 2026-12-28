@@ -47,7 +47,7 @@
 
 ## 1. Mask the control-character forms of each secret value
 
-- [ ] 1.1 Red then green for the control-character forms, in ONE commit (design D1-D6). Check
+- [x] 1.1 Red then green for the control-character forms, in ONE commit (design D1-D6). Check
       the SHA-256 sums of both patches against "Measured" in `design.md`. Call them `<A>` =
       `openspec/changes/fix-issue-918-mask-control-char-spellings/patches/A-tests.diff` and
       `<B>` =
