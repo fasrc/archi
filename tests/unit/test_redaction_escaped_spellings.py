@@ -15,6 +15,7 @@ import json
 import logging
 import os
 import shlex
+from pathlib import Path
 
 import pytest
 
@@ -546,3 +547,22 @@ def test_a_line_with_a_refused_key_and_a_tab_is_masked_in_the_compose_error(
 
     assert masked == error.replace("canary\\t123456", REDACTED)
     assert "canary" not in masked
+
+
+CLI_REFERENCE = (
+    Path(__file__).resolve().parents[2] / "docs" / "docs" / "cli_reference.md"
+)
+
+
+def test_the_docs_show_a_control_character_at_an_end_of_a_value():
+    # secret_values_to_mask strips each value first, and str.strip also removes
+    # a tab, a newline, a carriage return and the codes 0x1c-0x1f. So the
+    # escape of such a character at an end of a value is in no form of it and
+    # shows next to the marker, and the 8-character rule counts the rest only
+    # (Codex review of PR #921). The docs must not promise the full form there.
+    shown = mask_secret_values(json.dumps("\t12345678"), ["\t12345678"])
+    short = json.dumps("\t1234567")
+
+    assert shown == '"\\t[REDACTED]"'
+    assert mask_secret_values(short, ["\t1234567"]) == short
+    assert f"`{shown}`" in CLI_REFERENCE.read_text(encoding="utf-8")

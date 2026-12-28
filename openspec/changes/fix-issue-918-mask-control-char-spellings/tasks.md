@@ -162,3 +162,9 @@
          `git rev-parse HEAD` must equal the SHA that
          `git ls-remote origin refs/heads/fix/issue-918-mask-control-char-spellings` prints.
       7. Do NOT edit the PR body (wrap-up 1 already updated it) and do not comment on the PR.
+
+## 4. Post-PR review 2 (4AM review run, 2026-12-28)
+
+- [x] 4.1 Red then green for the docs finding (design "Post-PR review 2"), in ONE commit
+      through the hook: `test_the_docs_show_a_control_character_at_an_end_of_a_value`,
+      then the CLI reference sentence. Red: `1 failed, 151 passed`. Green: `152 passed`.
