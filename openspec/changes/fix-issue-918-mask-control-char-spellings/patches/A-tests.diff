@@ -1,0 +1,322 @@
+diff --git a/tests/unit/test_redaction_escaped_spellings.py b/tests/unit/test_redaction_escaped_spellings.py
+index 07df4c30..0ce3212a 100644
+--- a/tests/unit/test_redaction_escaped_spellings.py
++++ b/tests/unit/test_redaction_escaped_spellings.py
+@@ -5,6 +5,10 @@ puts a backslash before a quote: JSON and Go ``%q`` (Docker prints its errors
+ so), Python ``repr()`` and bash ``printf %q``. The mask looked for the literal
+ value only, so a WARNING or a DEBUG line showed a value with a backslash or a
+ quote in a form that a reader can turn back into the value.
++
++The same tools write an ASCII control character of a value as an escape (Docker
++prints a tab as a backslash and a ``t``), so the mask also looks for the full
++Go ``%q``, JSON and ``repr()`` form of a value that holds one (issue #918).
+ """
+ 
+ import json
+@@ -20,6 +24,7 @@ from src.cli.utils.command_runner import CommandRunner
+ from src.cli.utils.redaction import (
+     REDACTED,
+     deployment_secret_values,
++    escaped_spellings,
+     mask_secret_values,
+ )
+ 
+@@ -130,9 +135,13 @@ def test_a_value_with_no_backslash_and_no_quote_masks_only_its_literal_text():
+ 
+ def test_each_line_of_a_multi_line_value_is_masked_in_its_escaped_spelling():
+     value = 'line-one\\0123456789\nline-two"abcdefghij'
+-    text = json.dumps(value)
++    lines = " ".join(json.dumps(line) for line in value.splitlines())
+ 
+-    assert mask_secret_values(text, [value]) == f'"{REDACTED}\\n{REDACTED}"'
++    assert mask_secret_values(lines, [value]) == f'"{REDACTED}" "{REDACTED}"'
++    # The newline is a control character, so the JSON form of the full value
++    # is a spelling too, and its escape between the lines is masked with it
++    # (issue #918).
++    assert mask_secret_values(json.dumps(value), [value]) == f'"{REDACTED}"'
+ 
+ 
+ def test_an_escaped_spelling_that_overlaps_another_value_is_one_marker():
+@@ -258,3 +267,282 @@ def test_a_value_across_two_arguments_stays_masked_next_to_an_escaped_spelling(
+     assert commands == [
+         f"Executing command: echo '{REDACTED}' '{REDACTED}' '{REDACTED}'"
+     ]
++
++
++# Issue #918: a value that holds an ASCII control character. Docker 29.9.2
++# printed these first lines of stderr on the host on 2026-12-28, for
++#   DOCKER_HOST="tcp://user:<value>@[bad" docker ps
++CONTROL_TELL = "12345678"
++DOCKER_CONTROL_LINES = [
++    pytest.param(
++        'ca\tna"ry-12345678',
++        r"""Failed to initialize: unable to resolve docker endpoint: parse "tcp://user:ca\tna\"ry-12345678@[bad": net/url: invalid control character in URL""",
++        id="tab-and-double-quote",
++    ),
++    pytest.param(
++        "ca\tnary-12345678",
++        r"""Failed to initialize: unable to resolve docker endpoint: parse "tcp://user:ca\tnary-12345678@[bad": net/url: invalid control character in URL""",
++        id="tab",
++    ),
++    pytest.param(
++        "ca\anary-12345678",
++        r"""Failed to initialize: unable to resolve docker endpoint: parse "tcp://user:ca\anary-12345678@[bad": net/url: invalid control character in URL""",
++        id="bell",
++    ),
++    # A control character at the end and at the start of the value.
++    pytest.param(
++        "canary-12345678\a",
++        r"""Failed to initialize: unable to resolve docker endpoint: parse "tcp://user:canary-12345678\a@[bad": net/url: invalid control character in URL""",
++        id="bell-last",
++    ),
++    pytest.param(
++        "\x1bcanary-12345678",
++        r"""Failed to initialize: unable to resolve docker endpoint: parse "tcp://user:\x1bcanary-12345678@[bad": net/url: invalid control character in URL""",
++        id="escape-first",
++    ),
++    # Each of the 32 codes 0x01-0x1f and 0x7f in one value.
++    pytest.param(
++        "ca" + "".join(chr(c) for c in (*range(1, 0x20), 0x7F)) + "na\"r\\y'-12345678",
++        r"""Failed to initialize: unable to resolve docker endpoint: parse "tcp://user:ca\x01\x02\x03\x04\x05\x06\a\b\t\n\v\f\r\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f\x7fna\"r\\y'-12345678@[bad": net/url: invalid control character in URL""",
++        id="every-code",
++    ),
++]
++MASKED_DOCKER_CONTROL_LINE = (
++    "Failed to initialize: unable to resolve docker endpoint: "
++    f'parse "tcp://user:{REDACTED}@[bad": net/url: invalid control character in URL'
++)
++
++
++@pytest.mark.parametrize(("value", "line"), DOCKER_CONTROL_LINES)
++def test_a_docker_error_masks_a_value_with_a_control_character(value, line):
++    masked = mask_secret_values(line, [value])
++
++    assert masked == MASKED_DOCKER_CONTROL_LINE
++    assert CONTROL_TELL not in masked
++
++
++# Go %q (strconv.Quote) writes these 7 control characters with a letter and
++# each other one as \x and two lowercase hex digits. Docker 29.9.2 printed
++# each of the 32 codes 0x01-0x1f and 0x7f so on the host on 2026-12-28 (an
++# environment variable cannot hold 0x00).
++GO_NAMED_ESCAPES = {
++    "\a": r"\a",
++    "\b": r"\b",
++    "\f": r"\f",
++    "\n": r"\n",
++    "\r": r"\r",
++    "\t": r"\t",
++    "\v": r"\v",
++}
++CONTROL_CHARACTERS = [chr(code) for code in (*range(0x20), 0x7F)]
++
++
++def _go_quoted(value):
++    return "".join(
++        (
++            GO_NAMED_ESCAPES.get(c, f"\\x{ord(c):02x}")
++            if c in CONTROL_CHARACTERS
++            else {"\\": "\\\\", '"': '\\"'}.get(c, c)
++        )
++        for c in value
++    )
++
++
++@pytest.mark.parametrize(
++    "control", CONTROL_CHARACTERS, ids=[f"0x{ord(c):02x}" for c in CONTROL_CHARACTERS]
++)
++@pytest.mark.parametrize("form", ["go-q", "json", "repr"])
++def test_each_form_of_each_control_character_is_masked(control, form):
++    # A backslash, a double quote and an apostrophe too, so each form also
++    # doubles the backslash and escapes the quote as its tool does.
++    value = f"ca{control}na\"r\\y'-12345678"
++    spelling = {
++        "go-q": _go_quoted(value),
++        "json": json.dumps(value)[1:-1],
++        "repr": repr(value)[1:-1],
++    }[form]
++    text = f"error: {spelling} is not valid"
++
++    assert mask_secret_values(text, [value]) == f"error: {REDACTED} is not valid"
++
++
++# Every control code in one value. Go %q and JSON write \b, \f, \n, \r and \t
++# the same way, so for a value with only those the two forms are one text, and
++# a wrong entry in one table can hide behind the other. Here the two forms differ.
++EVERY_CONTROL_VALUE = "ca" + "".join(CONTROL_CHARACTERS) + "na\"r\\y'-12345678"
++
++
++@pytest.mark.parametrize("form", ["go-q", "json", "repr"])
++def test_a_value_with_every_control_character_is_masked_whole_in_each_form(form):
++    spelling = {
++        "go-q": _go_quoted(EVERY_CONTROL_VALUE),
++        "json": json.dumps(EVERY_CONTROL_VALUE)[1:-1],
++        "repr": repr(EVERY_CONTROL_VALUE)[1:-1],
++    }[form]
++
++    assert mask_secret_values(spelling, [EVERY_CONTROL_VALUE]) == REDACTED
++
++
++@pytest.mark.parametrize(
++    "control", ["\t", "\n", "\a", "\x7f"], ids=["tab", "newline", "bell", "delete"]
++)
++@pytest.mark.parametrize("form", ["json", "repr"])
++def test_the_json_and_repr_forms_of_a_plain_value_with_a_control_character(
++    control, form
++):
++    # No backslash and no quote: before issue #918 such a value had no other
++    # spelling, so the escape of the control character showed it.
++    value = f"ca{control}nary-12345678"
++    spelling = json.dumps(value)[1:-1] if form == "json" else repr(value)[1:-1]
++    text = f"x {spelling} y"
++
++    assert mask_secret_values(text, [value]) == f"x {REDACTED} y"
++
++
++def test_a_repr_inside_a_larger_repr_is_masked_with_its_apostrophe_escaped():
++    # repr() escapes an apostrophe only when it puts the text in apostrophes.
++    # For this value alone it uses double quotes, but inside a text that also
++    # holds a double quote it escapes the apostrophe: it\'s\x07-12345678.
++    value = "it's\a-12345678"
++    alone = repr(value)
++    inside = repr(f'say "{value}"')
++
++    assert mask_secret_values(alone, [value]) == f'"{REDACTED}"'
++    assert mask_secret_values(inside, [value]) == f"'say \"{REDACTED}\"'"
++
++
++def test_the_spellings_of_a_value_with_a_control_character_keep_their_order():
++    # The 5 spellings of issue #913 come first (the value first), then the
++    # Go %q, JSON and repr() forms and the repr() form with each apostrophe
++    # escaped, with no duplicate.
++    value = "pa\\ss\"\a0123'x-5678"
++
++    assert escaped_spellings(value) == (
++        "pa\\ss\"\a0123'x-5678",
++        "pa\\\\ss\"\a0123'x-5678",
++        "pa\\\\ss\\\"\a0123'x-5678",
++        "pa\\\\ss\"\a0123\\'x-5678",
++        "pa\\\\ss\\\"\a0123\\'x-5678",
++        r"""pa\\ss\"\a0123'x-5678""",
++        r"""pa\\ss\"\u00070123'x-5678""",
++        r"""pa\\ss"\x070123'x-5678""",
++        r"""pa\\ss"\x070123\'x-5678""",
++    )
++
++
++def test_a_character_that_is_not_ascii_stays_as_it_is_in_each_form():
++    # json.dumps writes \u00e9 for it, but each table changes only the ASCII
++    # control characters, the backslash and the double quote (design D1).
++    assert escaped_spellings('caf\u00e9\tna"ry-12345678') == (
++        'caf\u00e9\tna"ry-12345678',
++        'caf\u00e9\tna\\"ry-12345678',
++        'caf\u00e9\\tna\\"ry-12345678',
++        'caf\u00e9\\tna"ry-12345678',
++    )
++
++
++@pytest.mark.parametrize(
++    ("value", "spellings"),
++    [
++        pytest.param(
++            "pa\\ss\"0123456789'x",
++            (
++                "pa\\ss\"0123456789'x",
++                "pa\\\\ss\"0123456789'x",
++                "pa\\\\ss\\\"0123456789'x",
++                "pa\\\\ss\"0123456789\\'x",
++                "pa\\\\ss\\\"0123456789\\'x",
++            ),
++            id="backslash-and-quotes",
++        ),
++        pytest.param("plainvalue123", ("plainvalue123",), id="plain"),
++        pytest.param(
++            "it's-0123456789",
++            ("it's-0123456789", "it\\'s-0123456789"),
++            id="apostrophe",
++        ),
++        pytest.param("caf\u00e9-0123456789", ("caf\u00e9-0123456789",), id="not-ascii"),
++    ],
++)
++def test_a_value_with_no_control_character_keeps_its_spellings(value, spellings):
++    # The tuples of issue #913 on origin/dev 2a67c329, pinned as literals.
++    assert escaped_spellings(value) == spellings
++
++
++def test_a_dotenv_value_with_an_escaped_tab_is_masked_in_the_docker_error(tmp_path):
++    # python-dotenv reads \t in a double-quoted value as a tab, so the value
++    # that the mask gets holds a real tab, and Docker prints it as \t.
++    (tmp_path / ".env").write_bytes(b'PW="ca\\tna\\"ry-12345678"\n')
++    line = DOCKER_CONTROL_LINES[0].values[1]
++
++    masked = mask_secret_values(line, deployment_secret_values(tmp_path))
++
++    assert masked == MASKED_DOCKER_CONTROL_LINE
++
++
++def test_a_failed_lookup_masks_a_value_with_a_tab_in_each_log_record(
++    tmp_path, monkeypatch, caplog
++):
++    # The first measured line of issue #918, through the real runner and a
++    # stub `docker` on PATH (the loop image has no Docker).
++    secret, error = DOCKER_CONTROL_LINES[0].values
++    stderr_file = tmp_path / "stderr.txt"
++    stderr_file.write_text(f"{error}\n")
++    bin_dir = tmp_path / "bin"
++    bin_dir.mkdir()
++    docker = bin_dir / "docker"
++    docker.write_text(f"#!/bin/sh\ncat {shlex.quote(str(stderr_file))} >&2\nexit 1\n")
++    docker.chmod(0o755)
++    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
++    directory = tmp_path.resolve() / "archi" / "archi-alpha"
++    directory.mkdir(parents=True)
++    caplog.set_level(logging.DEBUG, logger=dm_module.__name__)
++    caplog.set_level(logging.DEBUG, logger="src.cli.utils.command_runner")
++
++    found = DeploymentManager(secret_values=[secret]).foreign_project_containers(
++        directory
++    )
++
++    assert found == []
++    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
++    assert warnings == [
++        f"Could not list the containers of {directory} (exit code 1): "
++        f"{MASKED_DOCKER_CONTROL_LINE}"
++    ]
++    runner_debug = [
++        r.getMessage()
++        for r in caplog.records
++        if r.levelno == logging.DEBUG and r.name == "src.cli.utils.command_runner"
++    ]
++    assert MASKED_DOCKER_CONTROL_LINE in runner_debug, runner_debug
++    assert not any(CONTROL_TELL in r.getMessage() for r in caplog.records)
++
++
++@pytest.mark.parametrize(
++    ("env", "error"),
++    [
++        pytest.param(
++            b'B/C="canary\t123456\nC=ok\n',
++            'unexpected character "/" in variable name "B/C=\\"canary\\t123456"',
++            id="tab-double-quote",
++        ),
++        pytest.param(
++            b"B/C='canary\t123456'\nC=ok\n",
++            'unexpected character "/" in variable name "B/C=\'canary\\t123456\'"',
++            id="tab-apostrophes",
++        ),
++    ],
++)
++def test_a_line_with_a_refused_key_and_a_tab_is_masked_in_the_compose_error(
++    tmp_path, env, error
++):
++    # A real tab in the value of a line with a key that compose refuses.
++    # Compose prints the line in Go %q form, so the tab shows as \t. Docker
++    # Compose 5.6.1 printed these errors on the host on 2026-12-28 (`docker
++    # compose config`).
++    (tmp_path / ".env").write_bytes(env)
++
++    masked = mask_secret_values(error, deployment_secret_values(tmp_path))
++
++    assert masked == error.replace("canary\\t123456", REDACTED)
++    assert "canary" not in masked
