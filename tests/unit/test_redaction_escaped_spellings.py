@@ -556,13 +556,20 @@ CLI_REFERENCE = (
 
 def test_the_docs_show_a_control_character_at_an_end_of_a_value():
     # secret_values_to_mask strips each value first, and str.strip also removes
-    # a tab, a newline, a carriage return and the codes 0x1c-0x1f. So the
-    # escape of such a character at an end of a value is in no form of it and
-    # shows next to the marker, and the 8-character rule counts the rest only
-    # (Codex review of PR #921). The docs must not promise the full form there.
-    shown = mask_secret_values(json.dumps("\t12345678"), ["\t12345678"])
-    short = json.dumps("\t1234567")
+    # a tab, a newline, a carriage return and the codes 0x1c-0x1f, at both
+    # ends. So the escape of such a character at an end of a value is in no
+    # form of it and can show next to the marker, and the 8-character rule
+    # counts the rest only (Codex review of PR #921). The docs sentence must
+    # give each documented input with its real output.
+    lead = mask_secret_values(json.dumps("\t12345678"), ["\t12345678"])
+    trail = mask_secret_values(json.dumps("12345678\r"), ["12345678\r"])
 
-    assert shown == '"\\t[REDACTED]"'
-    assert mask_secret_values(short, ["\t1234567"]) == short
-    assert f"`{shown}`" in CLI_REFERENCE.read_text(encoding="utf-8")
+    assert lead == '"\\t[REDACTED]"'
+    assert trail == '"[REDACTED]\\r"'
+    for short in ("\t1234567", "1234567\t"):
+        assert mask_secret_values(json.dumps(short), [short]) == json.dumps(short)
+    assert (
+        f"for the value `<tab>12345678`, a JSON text shows `{lead}`, for "
+        f"`12345678<CR>` it shows `{trail}`, and the values `<tab>1234567` and "
+        "`1234567<tab>` are not masked"
+    ) in CLI_REFERENCE.read_text(encoding="utf-8")

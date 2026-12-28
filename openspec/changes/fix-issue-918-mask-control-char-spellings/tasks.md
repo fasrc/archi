@@ -168,3 +168,7 @@
 - [x] 4.1 Red then green for the docs finding (design "Post-PR review 2"), in ONE commit
       through the hook: `test_the_docs_show_a_control_character_at_an_end_of_a_value`,
       then the CLI reference sentence. Red: `1 failed, 151 passed`. Green: `152 passed`.
+- [x] 4.2 Round 2: tie each documented input to its real output in the docs test and cover
+      the trailing side, in ONE commit through the hook. Red: `1 failed, 151 passed`. Green:
+      `152 passed`. Mutants `lstrip()`, `rstrip()`, a changed docs input and a reversed claim:
+      `1 failed` each.
