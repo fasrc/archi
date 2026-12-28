@@ -194,3 +194,6 @@
 - [x] 4.2 Add the test for the spelling with both quotes escaped (design "Post-PR review 2",
       synchronous Codex pass), in ONE commit through the hook. Against mutant MQ: `2 failed,
       195 passed`. On the code: `197 passed`.
+- [x] 4.3 Add the 2 cases with a bracket inside a spelling (design "Post-PR review 2", round
+      2), in ONE commit through the hook. Against mutant MP: `2 failed, 197 passed`. On the
+      code: `199 passed`.

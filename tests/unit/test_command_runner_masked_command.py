@@ -542,6 +542,16 @@ def test_a_spelling_that_shell_quoting_writes_part_of_fails_closed(value):
             ["secretAAA", "ab\\ss-se", "1234567890ab\\\\ss-["],
             id="before-the-bracket-of-a-marker",
         ),
+        pytest.param(
+            "echo 'secretAAA\\\\ss-ab1234567890'",
+            ["secretAAA", "AA\\ss-ab", "D]\\\\ss-ab1234567890"],
+            id="from-inside-a-marker-across-its-bracket",
+        ),
+        pytest.param(
+            "echo '1234567890ab\\\\ss-secretAAA'",
+            ["secretAAA", "ab\\ss-se", "1234567890ab\\\\ss-[R"],
+            id="across-the-bracket-of-a-marker-into-it",
+        ),
     ],
 )
 def test_a_spelling_across_the_quotes_of_a_masked_argument_fails_closed(
