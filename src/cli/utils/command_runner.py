@@ -8,6 +8,7 @@ from typing import Iterable, Optional, Tuple
 
 from src.cli.utils.redaction import (
     REDACTED,
+    escaped_spellings,
     mask_secret_values,
     secret_values_to_mask,
 )
@@ -47,7 +48,65 @@ def _unquoted(command_str: str) -> str:
     return "".join(lexer)
 
 
-def _masked_arguments(command_list: list[str], redact, command_str: str) -> list[str]:
+def _kept_characters(command_str: str) -> list[bool]:
+    """Return, for each character of ``command_str``, whether shlex keeps it.
+
+    ``shlex.split`` drops each quote that opens or closes a quoted part, and
+    the backslash of an escape: outside quotes each backslash escapes the next
+    character, in double quotes only a backslash before ``"`` or ``\\``. It
+    keeps each other character, in order, as ``_unquoted`` returns them.
+    """
+    kept = [True] * len(command_str)
+    quote = ""
+    index = 0
+    while index < len(command_str):
+        character = command_str[index]
+        if quote == "'":
+            if character == quote:
+                kept[index] = False
+                quote = ""
+        elif character == "\\" and (
+            not quote or command_str[index + 1 : index + 2] in ('"', "\\")
+        ):
+            kept[index] = False
+            index += 1
+        elif character == quote or (not quote and character in "'\""):
+            kept[index] = False
+            quote = "" if quote else character
+        index += 1
+    return kept
+
+
+def _a_spelling_changes(command_str: str, redact) -> bool:
+    """Return True if shlex gives a spelling of a value in ``command_str`` another form.
+
+    Each occurrence in ``command_str`` of each escaped spelling of each value,
+    other than the value itself, is checked: if the characters that shlex
+    keeps of it are not a spelling of that value, the arguments hold it in a
+    form that ``_masked_arguments`` does not look for (issue #917). Each
+    escaped spelling holds a backslash; ``_masked_command`` checks the value.
+    """
+    kept = _kept_characters(command_str)
+    for value in redact:
+        spellings = escaped_spellings(value)
+        for spelling in spellings[1:]:
+            start = command_str.find(spelling)
+            while start != -1:
+                end = start + len(spelling)
+                shown = "".join(
+                    character
+                    for character, keep in zip(command_str[start:end], kept[start:end])
+                    if keep
+                )
+                if shown not in spellings:
+                    return True
+                start = command_str.find(spelling, start + 1)
+    return False
+
+
+def _masked_arguments(
+    command_list: list[str], redact, command_str: str, every_spelling: bool = True
+) -> list[str]:
     """Return ``command_list`` with each ``redact`` value masked, also across arguments.
 
     The arguments are joined with one space and each value is looked for in
@@ -57,24 +116,32 @@ def _masked_arguments(command_list: list[str], redact, command_str: str) -> list
     of a value), each run of whitespace of the value matches any run of
     whitespace: shlex ends an argument at a run outside quotes, a run in
     quotes stays in the argument, and an empty argument adds a joining
-    space. Each run of the characters of a found value in an argument
-    becomes ``[REDACTED]``.
+    space. Each escaped spelling of a value (``escaped_spellings``: a
+    backslash doubled, a quote escaped, as JSON, Go ``%q`` and ``repr()``
+    print it) is looked for in the same way, and the whitespace rule applies
+    to each spelling when the command holds any spelling of the value (issue
+    #917). Each run of the characters of a found value in an argument
+    becomes ``[REDACTED]``. With ``every_spelling=False`` only the value
+    itself is looked for, as before issue #917.
     """
     joined = " ".join(command_list)
     hidden = [False] * len(joined)
     unquoted = _unquoted(command_str)
     for value in redact:
-        if value in command_str or value in unquoted:
-            parts = _SPLIT_WHITESPACE.split(value)
-            pattern = _SPLIT_WHITESPACE.pattern.join(map(re.escape, parts))
-        else:
-            pattern = re.escape(value)
-        search = re.compile(pattern).search
-        found = search(joined)
-        while found:
-            start, end = found.span()
-            hidden[start:end] = [True] * (end - start)
-            found = search(joined, start + 1)
+        spellings = escaped_spellings(value) if every_spelling else (value,)
+        held = any(text in command_str or text in unquoted for text in spellings)
+        for spelling in spellings:
+            if held:
+                parts = _SPLIT_WHITESPACE.split(spelling)
+                pattern = _SPLIT_WHITESPACE.pattern.join(map(re.escape, parts))
+            else:
+                pattern = re.escape(spelling)
+            search = re.compile(pattern).search
+            found = search(joined)
+            while found:
+                start, end = found.span()
+                hidden[start:end] = [True] * (end - start)
+                found = search(joined, start + 1)
     masked = []
     offset = 0
     for argument in command_list:
@@ -92,6 +159,21 @@ def _masked_arguments(command_list: list[str], redact, command_str: str) -> list
     return masked
 
 
+def _overlaps_a_marker(text: str, markers: list, spelling: str) -> bool:
+    """Return True if an occurrence of ``spelling`` in ``text`` overlaps a marker.
+
+    ``markers`` holds the span of each ``[REDACTED]`` in ``text``. Each
+    occurrence is checked, also one that overlaps an earlier one.
+    """
+    start = text.find(spelling)
+    while start != -1:
+        end = start + len(spelling)
+        if any(left < end and start < right for left, right in markers):
+            return True
+        start = text.find(spelling, start + 1)
+    return False
+
+
 def _masked_command(command_str: str, command_list: list[str], redact) -> str:
     """Return ``command_str`` for a log or an error, each ``redact`` value masked.
 
@@ -102,6 +184,18 @@ def _masked_command(command_str: str, command_list: list[str], redact) -> str:
     #912). If this masks no argument, the masked string is returned as is.
     Else, if a value in ``command_str`` holds a quote or a backslash, shlex can
     give the arguments another form of it, so only ``[REDACTED]`` is returned.
+    The same is true if shlex gives an escaped spelling of a value in
+    ``command_str`` a form that is not a spelling of it, and if the arguments
+    quoted again hold a spelling with an apostrophe, as they are or with only
+    each value itself masked (as before issue #917): such a spelling holds a
+    quote that ``shlex.join`` wrote, so a mask of the masked arguments quoted
+    again can miss it (issue #917). ``shlex.join`` writes each masked argument
+    in quotes, also one that it writes with no quotes when it is not masked.
+    The arguments with only each value itself masked also hold the brackets
+    of each ``[REDACTED]`` marker, so a spelling with ``[`` or ``]`` across a
+    marker there also returns only ``[REDACTED]`` (issue #920). A spelling
+    with a bracket that no marker touches is in an argument as written, and
+    is masked in place.
     """
     plain = mask_secret_values(command_str, redact)
     if os.name != "posix":
@@ -112,6 +206,26 @@ def _masked_command(command_str: str, command_list: list[str], redact) -> str:
     if any(
         value in command_str and any(mark in value for mark in _SHELL_SYNTAX)
         for value in redact
+    ):
+        return REDACTED
+    if _a_spelling_changes(command_str, redact):
+        return REDACTED
+    requoted = (
+        shlex.join(command_list),
+        shlex.join(
+            _masked_arguments(command_list, redact, command_str, every_spelling=False)
+        ),
+    )
+    marked = requoted[1]
+    markers = [found.span() for found in re.finditer(re.escape(REDACTED), marked)]
+    if any(
+        ("'" in spelling and any(spelling in text for text in requoted))
+        or (
+            ("[" in spelling or "]" in spelling)
+            and _overlaps_a_marker(marked, markers, spelling)
+        )
+        for value in redact
+        for spelling in escaped_spellings(value)
     ):
         return REDACTED
     return mask_secret_values(shlex.join(masked), redact)
