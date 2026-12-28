@@ -1,0 +1,66 @@
+diff --git i/src/cli/utils/command_runner.py w/src/cli/utils/command_runner.py
+index dd4fa9f2..85fc4d17 100644
+--- i/src/cli/utils/command_runner.py
++++ w/src/cli/utils/command_runner.py
+@@ -104,7 +104,9 @@ def _a_spelling_changes(command_str: str, redact) -> bool:
+     return False
+ 
+ 
+-def _masked_arguments(command_list: list[str], redact, command_str: str) -> list[str]:
++def _masked_arguments(
++    command_list: list[str], redact, command_str: str, every_spelling: bool = True
++) -> list[str]:
+     """Return ``command_list`` with each ``redact`` value masked, also across arguments.
+ 
+     The arguments are joined with one space and each value is looked for in
+@@ -119,13 +121,14 @@ def _masked_arguments(command_list: list[str], redact, command_str: str) -> list
+     print it) is looked for in the same way, and the whitespace rule applies
+     to each spelling when the command holds any spelling of the value (issue
+     #917). Each run of the characters of a found value in an argument
+-    becomes ``[REDACTED]``.
++    becomes ``[REDACTED]``. With ``every_spelling=False`` only the value
++    itself is looked for, as before issue #917.
+     """
+     joined = " ".join(command_list)
+     hidden = [False] * len(joined)
+     unquoted = _unquoted(command_str)
+     for value in redact:
+-        spellings = escaped_spellings(value)
++        spellings = escaped_spellings(value) if every_spelling else (value,)
+         held = any(text in command_str or text in unquoted for text in spellings)
+         for spelling in spellings:
+             if held:
+@@ -168,9 +171,11 @@ def _masked_command(command_str: str, command_list: list[str], redact) -> str:
+     give the arguments another form of it, so only ``[REDACTED]`` is returned.
+     The same is true if shlex gives an escaped spelling of a value in
+     ``command_str`` a form that is not a spelling of it, and if the arguments
+-    quoted again hold a spelling with an apostrophe: such a spelling holds a
++    quoted again hold a spelling with an apostrophe, as they are or with only
++    each value itself masked (as before issue #917): such a spelling holds a
+     quote that ``shlex.join`` wrote, so a mask of the masked arguments quoted
+-    again can miss it (issue #917).
++    again can miss it (issue #917). ``shlex.join`` writes each masked argument
++    in quotes, also one that it writes with no quotes when it is not masked.
+     """
+     plain = mask_secret_values(command_str, redact)
+     if os.name != "posix":
+@@ -185,11 +190,17 @@ def _masked_command(command_str: str, command_list: list[str], redact) -> str:
+         return REDACTED
+     if _a_spelling_changes(command_str, redact):
+         return REDACTED
+-    requoted = shlex.join(command_list)
++    requoted = (
++        shlex.join(command_list),
++        shlex.join(
++            _masked_arguments(command_list, redact, command_str, every_spelling=False)
++        ),
++    )
+     if any(
+-        "'" in spelling and spelling in requoted
++        "'" in spelling and spelling in text
+         for value in redact
+         for spelling in escaped_spellings(value)
++        for text in requoted
+     ):
+         return REDACTED
+     return mask_secret_values(shlex.join(masked), redact)

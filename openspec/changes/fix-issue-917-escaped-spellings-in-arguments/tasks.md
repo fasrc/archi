@@ -140,3 +140,46 @@
       7. Confirm the link: `gh pr view <number> --repo fasrc/archi --json closingIssuesReferences
          -q '.closingIssuesReferences[].number'` prints `917` and nothing else. If it does not,
          fix the body with `gh pr edit` and check again.
+
+## 3. Close the post-PR verification findings (ultracode wrap-up, 2026-12-28)
+
+- [ ] 3.1 Red then green for the post-PR findings P1-P3 (design "Post-PR review"), in ONE
+      commit, then push. Call `<C>` =
+      `openspec/changes/fix-issue-917-escaped-spellings-in-arguments/patches/C-post-pr-tests.diff`
+      and `<D>` =
+      `openspec/changes/fix-issue-917-escaped-spellings-in-arguments/patches/D-post-pr-masked-arguments-text.diff`.
+      Check their SHA-256 sums against design "Post-PR review". `<MASKED>`, `<KEPT>`, `<FOUR>`
+      and `<WIDE>` are the names of task 1.1. The rules of section 0 apply, with one change: to
+      put the tree back, run `git checkout -- src tests` only. Do NOT delete `<KEPT>`: it is
+      committed now.
+      1. `git apply --check -p1 <C>`, then `git apply -p1 <C>` (`<MASKED>` only: 3 new test
+         functions, 5 cases, and the comment of P3). Run `<MASKED>` with `-rf`:
+         `4 failed, 48 passed`. Each of the 4 failures is an `AssertionError` (a text that
+         holds `23456789`): the 3 cases of
+         `test_a_spelling_across_the_quotes_of_a_masked_argument_fails_closed` and
+         `test_the_logged_command_masks_a_spelling_across_the_quotes_of_a_masked_word`.
+         `test_a_spelling_with_an_apostrophe_and_no_masked_argument_is_logged_as_written`
+         passes before `<D>` by design (P2). If a failure is of another kind, STOP (section 0).
+      2. `git apply --check -p1 <D>`, then `git apply -p1 <D>` (`src/cli/utils/command_runner.py`
+         only: the keyword `every_spelling` of `_masked_arguments`, the second text of D3a, 2
+         docstrings). Check `sha256sum src/cli/utils/command_runner.py
+         tests/unit/test_command_runner_masked_command.py` against design "Post-PR review".
+         Run `<MASKED>` and `<KEPT>`: `58 passed`. Run `<FOUR>` and `<KEPT>`: `103 passed`.
+         Run `<WIDE>` (29 files). On the host it gave `927 passed, 7 skipped`. Only a failure
+         or an error counts for `<WIDE>`: it must show no `failed` and no `error`; write the
+         total in the commit body.
+      3. Run these commands and put their output in the commit body:
+         - `grep -n "every_spelling\|    requoted = (\|        for text in requoted" src/cli/utils/command_runner.py`:
+           exactly 6 lines (`108:`, `124:`, `131:`, `193:`, `196:` and `203:`).
+         - `grep -c "^def test_" tests/unit/test_command_runner_masked_command.py`: `36`.
+         - `git status --porcelain`, before you tick the box: exactly these 2 lines,
+           ` M src/cli/utils/command_runner.py` and
+           ` M tests/unit/test_command_runner_masked_command.py`.
+      4. Tick this box, `git add src/cli/utils/command_runner.py
+         tests/unit/test_command_runner_masked_command.py` and this `tasks.md`, and commit
+         through the hook. Message first line:
+         `fix(cli): mask a value across the quotes of a masked argument (#917)`. Put the red
+         and green totals and the grep output in the commit body.
+      5. `git status --porcelain` must print nothing. Then push:
+         `git push origin fix/issue-917-escaped-spellings-in-arguments`. Do NOT edit the PR
+         body or title; the wrap-up updates them.

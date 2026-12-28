@@ -169,3 +169,105 @@ Three independent refuters (assumptions against the code, failure modes, missed 
 - `black` 24.10.0 and `isort` 6.0.1: the 3 patched files are clean.
 - A second, fresh detached worktree of `2a67c329`: `git apply --check -p1` and `git apply -p1` pass for A, then B; the totals above hold there; the 3 patched files are byte-equal to the files that the mutants ran on.
 - SHA-256: `patches/A-tests.diff` `8eb714a5383ad476cf413c25d674c03a79568f916bac89b2ae3eb9915d6d29d2`; `patches/B-spellings-in-arguments.diff` `adb34d1ca7e79f9d4ce1b88a7cb4c8f998021791612eaaeaa76ec4c75acc3e23`; patched `src/cli/utils/command_runner.py` `ba678f72255b4319df646d46213fc15ab66186fe6f91fddef2790ed2cd8d340f`; patched `tests/unit/test_command_runner_masked_command.py` `f91cfd8918f18db707d1505db770a0d9f7f87f55085f6c6ab4d70087032204ad`; `tests/unit/test_command_runner_kept_characters.py` `709b60325aae7f88d8e9bf1318b66164d3a3a13f1d4b100d7e300d15c793a043`.
+
+## Post-PR review (ultracode wrap-up 1, 2026-12-28, PR #919 head `b20b53c5`)
+
+Three finders (correctness, acceptance criteria, regression risk) and two refuters for each
+finder with findings: 7 agents, 0 errors, about 21 min. Found 4, confirmed 3, disputed 1,
+refuted 0, unverified 0. No verify cap. The regression finder found nothing: 0 exceptions in
+2,460,354 random commands, 0 new leaks in 929,308 + 917,317 + 1,058,637 tagged commands, and
+0 output differences on the 208 docker and compose commands that `deployment_manager` builds.
+
+**P1 [high, confirmed 2 of 2, reproduced on the host]. D3a missed a value across the quotes of
+a masked argument.** D3a looked for a spelling with an apostrophe in
+`shlex.join(command_list)`. But the last mask of `origin/dev` runs on
+`shlex.join(masked)`, and `shlex.join` writes each masked argument in quotes
+(`'[REDACTED]'`), also an argument that it writes with no quotes when it is not masked
+(`other-secret`, `secret01`). So a value with an apostrophe next to the space between two
+arguments can be in the second text and not in the first. `origin/dev` hides it with its last
+mask; D1 masks a spelling of a shorter value in the next argument first, which breaks the
+match, and the rest shows:
+
+| Command | Values | `origin/dev` | `b20b53c5` |
+|---|---|---|---|
+| `echo "pa\\\\ss-0123456789" other-secret` | `'pa\ss-0123456789' '`, `pa\ss-01`, `other-secret` | `echo [REDACTED][REDACTED]'` | `echo '[REDACTED]23456789' '[REDACTED]'` |
+| `echo other-secret "pa\\\\ss-0123456789"` | `' 'pa\ss-0123456789'`, `pa\ss-01`, `other-secret` | `echo '[REDACTED][REDACTED]` | `echo '[REDACTED]' '[REDACTED]23456789'` |
+| `echo secret01 'zz\\yy-0123456789'` | `' 'zz\yy-0123456789`, `secret01`, `zz\yy-01` | `echo '[REDACTED][REDACTED]'` | `echo '[REDACTED]' '[REDACTED]23456789'` |
+
+The third row also shows on the real path: `CommandRunner.run_streaming` logs
+`Executing command: echo '[REDACTED]' '[REDACTED]23456789'`. The values must hold an
+apostrophe next to a space, so the case is rare in real secrets, but it breaks the goal "the
+change shows no value that `origin/dev` hides". The finder's targeted comparison (values cut
+at an apostrophe from the text `shlex.join(masked)` of `origin/dev`) gave 3,194 new leaks in
+100,000 commands (seed 5) and 1,639 in 50,000 (seed 6); a refuter's own comparison gave 490 in
+3,860 (seed 7).
+
+**Fix (patch D):** D3a also looks in `shlex.join` of the arguments with only each value itself
+masked, as `origin/dev` masks them. `_masked_arguments` gets a keyword
+`every_spelling: bool = True`; with `False` it looks for the value only, with the guard of
+`origin/dev` (`held` from the value only), so it returns the arguments that `origin/dev`
+quotes again. The D3a reasoning above stays true for the first text; the second text covers
+the quotes around a masked argument. The `_masked_command` docstring says so.
+
+**P2 [low, confirmed 2 of 2]. No test held D3a after the no-change return** (the D3a form of
+W10). Mutant D3aY (D3a before `if masked == command_list: return plain`) passed all 98 tests
+of the 5 files and the full `tests/unit/` suite, and changed 177 of 47,592 random outputs
+(only to `[REDACTED]`, no leak). The spec puts D3a under "If an argument is masked". Patch C
+adds `test_a_spelling_with_an_apostrophe_and_no_masked_argument_is_logged_as_written`.
+
+**P3 [low, confirmed 2 of 2]. A test comment was false for one of its two cases.** The comment
+of `test_a_json_spelling_next_to_a_value_across_arguments_is_masked` said that `shlex.join`
+writes an apostrophe as `'"'"'`, so the mask does not find the JSON spelling "of the second
+value". That holds only for the case with an apostrophe, and the JSON-spelled value is the
+first value. Patch C rewrites the comment (no code or expected text changes).
+
+**Disputed, not fixed: P4 [low].** No test with two values holds the per-value scope of the
+whitespace rule (mutant D1N: `held` once for all values, passes 98). One refuter refuted it as
+a gap of #912: the same mutant of `origin/dev` passes its 73 tests too, and it only masks more.
+Not in this change.
+
+**Patches (built in a scratch worktree of `b20b53c5`, checked again in a fresh one):**
+
+- `patches/C-post-pr-tests.diff` (`tests/unit/test_command_runner_masked_command.py` only):
+  `test_a_spelling_across_the_quotes_of_a_masked_argument_fails_closed` (3 cases, the 3 rows
+  above), `test_the_logged_command_masks_a_spelling_across_the_quotes_of_a_masked_word` (the
+  real path), `test_a_spelling_with_an_apostrophe_and_no_masked_argument_is_logged_as_written`
+  (P2), and the comment of P3. 3 new functions, 5 new cases.
+- `patches/D-post-pr-masked-arguments-text.diff` (`src/cli/utils/command_runner.py` only): the
+  keyword, the second text of D3a, 2 docstrings.
+
+**Measured (host, `b20b53c5`):**
+
+- C alone, `tests/unit/test_command_runner_masked_command.py` with `-rf`: `4 failed, 48 passed`,
+  each failure an `AssertionError`: the 3 cases of the first new function and the real-path
+  test. The P2 test passes before D by design (the order is already right; it kills D3aY).
+- C and D: the masked-command file plus `tests/unit/test_command_runner_kept_characters.py`:
+  `58 passed`. The 4 files of the issue's Commands plus the kept-characters file: `103 passed`.
+  `<WIDE>` (29 files): `927 passed, 7 skipped`. `grep -c "^def test_"` on the masked-command
+  file: `36`.
+- Mutants of patch D on the 5 files: P1a (no second text, the code of `b20b53c5`) `4 failed`;
+  P1c (every spelling in the second text) `4 failed`; P1d (`every_spelling` ignored) `4 failed`;
+  P1e (the second text from the masked arguments of D1) `4 failed`; D3aY (D3a before the
+  no-change return) `1 failed` (the P2 test). **P1b (the second text only, no
+  `shlex.join(command_list)`) survives** (`103 passed`) and gave 0 output differences against
+  C and D in 200,000 targeted commands (seeds 5 and 8). The first text stays, as in the PR.
+- Random comparisons of `origin/dev` against C and D (the reviewers' generators): targeted seed
+  5, 100,000 commands, 0 new leaks (3,194 on `b20b53c5`); seed 6, 50,000, 0 (1,639); the
+  refuter's seed 7, 3,860, 0 (490); general seed 21 (mix), 100,000, 0; seed 22 (cut), 100,000,
+  0. 0 exceptions. Cost in `[REDACTED]`-only lines against `b20b53c5`: seed 21 43,020 against
+  42,974 (+46 of 100,000), seed 22 52,593 against 52,466 (+127).
+- Cost: a 134,953-byte command with 4,006 arguments and 50 values (`_masked_command`, best of
+  3): 328 ms on `b20b53c5`, 609 ms with D. The second `_masked_arguments` call reads the
+  command with shlex again; it runs only on the `shlex.join` path, after D3. The commands that
+  `deployment_manager` builds are a few hundred bytes.
+- Coverage of `command_runner.py` with C and D on the 5 files: 98 %; the 4 lines not run
+  (`:307`, `:312-314`) are outside the diff (`:296`, `:301-303` before D).
+- `black` 24.10.0 and `isort` 6.0.1: both files clean.
+- SHA-256: `patches/C-post-pr-tests.diff`
+  `a83b54db1b005f638bfeb2fe2ceb9603ffb34d433126ce3b55c0becb4679a514`;
+  `patches/D-post-pr-masked-arguments-text.diff`
+  `2a2495e9193f0dac1d122e15536aeda9fe7bd4c9093bdcd4ca1ea057d2beb0d7`; with C and D,
+  `src/cli/utils/command_runner.py`
+  `2770741ed9de3d0f2e3f5c583aaacb2d4949cd90d5ff8fdc6b3d829a6a83695a` and
+  `tests/unit/test_command_runner_masked_command.py`
+  `b25f9de7f8e13428a34b492271e4fa7d1e6b30051682ca59bb91b9cc85ec2987`.
