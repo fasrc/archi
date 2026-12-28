@@ -329,6 +329,30 @@ def test_an_argument_with_the_repr_spelling_of_a_value_is_masked():
 
 
 @pytest.mark.parametrize(
+    "value, spelling",
+    [
+        pytest.param(
+            "pa\\ss\"0123456789'x",
+            r"""pa\\ss\"0123456789\'x""",
+            id="a-backslash-and-both-quotes",
+        ),
+        pytest.param(
+            "ab'cd\"ef-0123456789", r"""ab\'cd\"ef-0123456789""", id="both-quotes"
+        ),
+    ],
+)
+def test_an_argument_with_the_printf_spelling_of_a_value_is_masked(value, spelling):
+    # bash 5 printf %q puts a backslash before each quote of both kinds (the
+    # spellings are its output on the host). shlex.quote writes the apostrophe
+    # as '"'"', so the raw command does not hold the spelling: only the search
+    # of that spelling in the arguments masks it (Codex review of PR #919).
+    command = f"echo {shlex.quote(spelling)}"
+
+    assert spelling not in command
+    assert _masked(command, [value]) == "echo '[REDACTED]'"
+
+
+@pytest.mark.parametrize(
     "value",
     [
         pytest.param('ab\\cd"ef-0123456789', id="a-backslash-and-a-quote"),

@@ -190,3 +190,7 @@
       commit through the hook. Red on `16f6c83c`: `2 failed, 193 passed` on the 9 masking
       test files. Green: `195 passed`. Mutants ME, MB, MA, MF and MG each fail at least 1
       test. Add `Closes #920` to the PR body and check `closingIssuesReferences`.
+
+- [x] 4.2 Add the test for the spelling with both quotes escaped (design "Post-PR review 2",
+      synchronous Codex pass), in ONE commit through the hook. Against mutant MQ: `2 failed,
+      195 passed`. On the code: `197 passed`.

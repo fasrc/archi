@@ -297,3 +297,8 @@ The second wrap-up of the 2026-12-28 nightly found two findings after its one ex
 - Mutants on the fixed code: ME `1 failed`, MB `1 failed`, MA `1 failed`, MF (no brackets) `2 failed`, MG (brackets in both texts) `1 failed`.
 - Targeted random comparison against `origin/dev` (values cut across a marker bracket, seed 41, 50,000 commands): 437 new leaks on `16f6c83c`, 0 with the fix, 0 exceptions.
 - General random comparison (seed 32, 100,000 commands): 0 new leaks, 0 exceptions.
+
+**Synchronous Codex adversarial pass on `16f6c83c` (4AM review run), 2 medium findings:**
+
+- **Fixed (tests only): no test held the spelling with both quotes escaped** (the bash `printf %q` form, the last spelling of `escaped_spellings`). Mutant MQ (`_masked_arguments` drops that spelling) passed all 195 tests of the 9 files and logged `echo 'pa\\ss\"0123456789\'"'"'x'` for the value `pa\ss"0123456789'x`. `test_an_argument_with_the_printf_spelling_of_a_value_is_masked` (2 cases, the spellings as bash 5 `printf %q` printed them on the host) fails 2 against MQ and passes on the code: `197 passed`.
+- **Not changed: the cost of overlapping occurrences in `_a_spelling_changes`.** Reproduced: for a value of 2,000 (6,000) characters with period 2 in a 72 KB command, 3.05 s (8.09 s) patched and 0.19 s (0.33 s) on `origin/dev`. The cost needs a periodic value of thousands of characters and a command that holds it many times; a compose command of 277 bytes with 10 values that each hold a backslash takes 0.001 s. A prefix count of dropped characters only skips the spans where shlex keeps every character, so a run in double quotes stays quadratic. The cost note of "Risks / Trade-offs" holds for real commands.
