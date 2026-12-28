@@ -101,7 +101,7 @@
 
 ## 2. Verify, push, and open the PR
 
-- [ ] 2.1 Publish. Do not run the gate on its own; the hook commit below runs it.
+- [x] 2.1 Publish. Do not run the gate on its own; the hook commit below runs it.
       1. If `command -v openspec` finds the CLI, run
          `openspec validate fix-issue-917-escaped-spellings-in-arguments --strict` and confirm
          that it passes; if not, skip it (Loop 1 validated the change on the host).
