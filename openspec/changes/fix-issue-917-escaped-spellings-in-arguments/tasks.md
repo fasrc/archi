@@ -48,7 +48,7 @@
 
 ## 1. Mask the escaped spellings of each value in the command arguments
 
-- [ ] 1.1 Red then green for the escaped spellings in the arguments, in ONE commit (design
+- [x] 1.1 Red then green for the escaped spellings in the arguments, in ONE commit (design
       D1-D4). Check the SHA-256 sums of both patches against "Measured" in `design.md`. Call
       them `<A>` =
       `openspec/changes/fix-issue-917-escaped-spellings-in-arguments/patches/A-tests.diff` and
