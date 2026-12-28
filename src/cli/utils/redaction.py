@@ -6,7 +6,9 @@ This module replaces each known secret value wherever it occurs, which is the
 model of ``src.evaluation.qa.oracle.bounded_diagnostic``. It also replaces each
 escaped spelling of a value (a backslash doubled, a quote escaped), which JSON,
 Go ``%q`` and ``repr()`` print (issue #913), and the forms in which these tools
-print a value that holds an ASCII control character (issue #918).
+print a value that holds an ASCII control character (issue #918). A character
+that is not ASCII stays as it is in each form, so a tool that escapes such a
+character can still show the value.
 """
 
 import io
@@ -84,7 +86,7 @@ _GO_QUOTE = _escape_table(
     "\\x{:02x}",
     quote=True,
 )
-# JSON, as json.dumps writes it.
+# JSON, as json.dumps writes each ASCII character.
 _JSON = _escape_table(
     {"\b": "\\b", "\f": "\\f", "\n": "\\n", "\r": "\\r", "\t": "\\t"},
     "\\u{:04x}",
@@ -130,8 +132,11 @@ def escaped_spellings(value: str) -> Tuple[str, ...]:
     tool writes all its escapes at once, so for a value that holds a control
     character the full Go ``%q``, JSON and ``repr()`` forms follow, then the
     ``repr()`` form with each apostrophe escaped, because ``repr()`` of a
-    larger text can escape it (issue #918). A value with no backslash, no
-    quote and no control character has no other spelling.
+    larger text can escape it (issue #918). Each table keeps a character that
+    is not ASCII as it is, so for a value that also holds such a character,
+    the form of a tool that escapes it (``json.dumps`` escapes each one) is
+    not a spelling. A value with no backslash, no quote and no control
+    character has no other spelling.
     """
     doubled = value.replace("\\", "\\\\")
     quoted = doubled.replace('"', '\\"')

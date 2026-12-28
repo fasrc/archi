@@ -136,7 +136,7 @@
 
 ## 3. Post-PR review finding (ultracode, wrap-up 1)
 
-- [ ] 3.1 Apply patch C (finding C1, design "Post-PR review"), in ONE commit, then push. C
+- [x] 3.1 Apply patch C (finding C1, design "Post-PR review"), in ONE commit, then push. C
       changes only 2 docstrings and 1 comment in `src/cli/utils/redaction.py`: no code, no
       test. Call it `<C>` =
       `openspec/changes/fix-issue-918-mask-control-char-spellings/patches/C-docstrings.diff`.
