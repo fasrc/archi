@@ -46,7 +46,7 @@ Alternatives considered:
 
 `escaped_spellings` keeps its 5 spellings first (the value first). If `_CONTROL_CHARACTER.search(value)` finds a control character, it adds the Go `%q`, JSON and `repr()` forms and the `repr()` form with each `'` escaped, in this order. `dict.fromkeys` removes each duplicate and keeps the first one.
 
-- For a value with no control character, the 4 new forms are spellings 3, 3, 2 and 4 of #913 (the tables then only double each backslash and escape each `"`), so the tuple would be the same also with no check. The pattern only saves the 4 `translate` calls for each such value at each call of the mask (mutant N1 is equivalent: no test can fail it). The guard test pins 4 tuples of `origin/dev` as literals.
+- For a value with no control character, the 4 new forms are spellings 3, 3, 2 and 4 of #913 (the tables then only double each backslash and escape each `"`), so the tuple would be the same also with no check. The pattern only saves the 3 `translate` calls and the 1 `replace` for each such value at each call of the mask (mutant N1 is equivalent: no test can fail it). The guard test pins 4 tuples of `origin/dev` as literals.
 - `mask_secret_values` does not change. Each new form goes into the same span list, so a form that overlaps another value or another form becomes one `[REDACTED]`. The floor is on the value.
 - PR #919 (D5) uses `spellings[0]` as the value and `spellings[1:]` as the escaped spellings, so the value stays first. Each new form holds a backslash (a control character always becomes an escape), as each other escaped spelling does.
 
@@ -105,7 +105,7 @@ In the "Secret values in output" note (`docs/docs/cli_reference.md:83`), the sen
 
 ## Risks / Trade-offs
 
-- **Cost.** Measured with 5,000 lines of 70 characters and 100 values of 16 characters: plain values 0.50 s on `origin/dev`, 0.57 s with B (the pattern check); values that each hold a tab 0.50 s on `origin/dev`, 2.14 s with B (4 more `translate` calls and 1 more spelling for each value at each call of the mask). A deployment `.env` file seldom holds a control character.
+- **Cost.** Measured with 5,000 lines of 70 characters and 100 values of 16 characters: plain values 0.50 s on `origin/dev`, 0.57 s with B (the pattern check); values that each hold a tab 0.50 s on `origin/dev`, 2.14 s with B (3 more `translate` calls, 1 more `replace` and 1 more spelling for each value at each call of the mask). A deployment `.env` file seldom holds a control character. A long multi-line value costs more (see "Post-PR review", cost note).
 - **More text is masked.** A text that holds a form of a value in a tool's escapes is the value in another form, so this is the intent. A multi-line value in JSON form now becomes one `[REDACTED]`, so the reader no longer sees the `\n` between its lines (D3).
 - **A form can be in the text for another reason**, for example the text `ca\tnary-12345678` (a backslash and a `t`) next to a value with a real tab. Both spell the same characters for a reader, so to mask both is safe.
 - **Other escapes stay open** (Non-Goals): a character that is not ASCII, a JSON writer that keeps 0x7f, the shell forms, an escape written in the `.env` file, and the logged command until #917 merges. The docs note says so.
@@ -192,3 +192,37 @@ Patched files (SHA-256): `src/cli/utils/redaction.py` `b0c14943f50b90956c99ff529
 - Random comparisons (seed 918): D1 (60,000 values), D5 (20,000 commands). Cost: "Risks / Trade-offs".
 - `grep -n "^def escaped_spellings\|if _CONTROL_CHARACTER.search(value):\|for spelling in escaped_spellings(value):" src/cli/utils/redaction.py` with A and B: `116:`, `145:`, `173:`.
 - Docs counts (`grep -c`), `origin/dev` then with B: `issue #918` 0 then 1; `A tool that also escapes another character` 1 then 0; `A JSON writer that keeps a DEL character` 0 then 1; `a key that compose refuses when its quoted value holds an escape` 1 then 1.
+
+## Post-PR review (ultracode, wrap-up 1, 2026-12-28)
+
+Head `5ba1ac3c` (PR #921). 3 finders (correctness, acceptance criteria, regression against `origin/dev`), then 2 refuters for each finder with findings: 5 agents, 0 errors, about 15 min. No verify cap.
+
+| Finding | Severity | Verdict | Fixed in |
+|---|---|---|---|
+| C1: the module docstring (`redaction.py:8-9`), the `escaped_spellings` docstring (`:128-132`) and the comment at `:87` say that the full Go `%q`, JSON and `repr()` form is masked. They do not say that each table keeps a character that is not ASCII as it is. For `'caf\u00e9\tna"ry-12345678'` (Python literal), `json.dumps` writes `\u00e9`, and that form shows on the head and on `origin/dev`. The docs (`cli_reference.md:83`), the spec delta and Non-Goals say it; the docstrings do not. | low | confirmed 2 of 2 | patch C, task 3.1 |
+| C2: the PR body held a raw DEL character in place of the text `\u007f` (D1 table, row `_JSON`), and the character `é` in place of the text `\u00e9` (Non-Goals). This file has the correct text. | low | confirmed 2 of 2 | the PR body (wrap-up 1) |
+| C3: D2 and "Risks / Trade-offs" said "4 `translate` calls". The code makes 3 (`_REPR`, `_GO_QUOTE`, `_JSON`) and 1 `replace`. | low | confirmed 2 of 2 | this file and the PR body (wrap-up 1) |
+
+Totals: found 3, confirmed 3, disputed 0, refuted 0, unverified 0.
+
+**Patch C** (`patches/C-docstrings.diff`) changes only 2 docstrings and 1 comment of `src/cli/utils/redaction.py`; no code and no test. Built and measured in a detached worktree of `5ba1ac3c`:
+
+```
+197544bd77118961533eba9a219684b00dc84b14330bb697ec70c75a82502ad9  C-docstrings.diff
+a42daa4ea5fb7e209f88b976a44e3f17344048ece07a445291293d39ea828746  src/cli/utils/redaction.py (with C)
+```
+
+- `git apply --check -p1` is clean on `5ba1ac3c`. `black --check` and `isort --check-only` are clean. No line is over 88 characters.
+- `<THREE>` plus `<NEW>`: `190 passed` with C (the same as without C).
+- `_JSON` equals `json.dumps(c)[1:-1]` for each of the 128 ASCII characters, so the new comment is true.
+- `grep -c` on `redaction.py`, without C then with C: `that is not ASCII stays as it is in each form` 0 then 1; `is not ASCII as it is, so for a value` 0 then 1; `json.dumps writes each ASCII character` 0 then 1; `json.dumps writes it\.` 1 then 0.
+
+**What held** (selected):
+
+- Forms against the real tools: Docker 29.9.2 printed the `_GO_QUOTE` form for 128 values (the 32 codes 0x01-0x1f and 0x7f, each in 4 templates), and `docker version --format '{{printf "%q" ...}}'` for all 33 codes: 0 differences. 136,003 ASCII values with a control character: 0 misses for the Go `%q`, `json.dumps`, `repr()` forms and `repr()` of a larger text.
+- Differential fuzz against `origin/dev` with a unique tag in each value: `mask_secret_values` 200,000 texts and `_masked_command` 184,807 commands: 0 new leaks, 0 exceptions. A second mask over masked text (180,000 cases): 10 tags show on the head and not on `origin/dev`. Each needs a Non-Goal form and a cut value that holds part of the `[REDACTED]` marker, so `origin/dev` hides it only by a chance match on its own marker (the #920 family). The path of `_masked_command` does not depend on `escaped_spellings`.
+- `run_streaming` with a real subprocess: 300 tagged values in 6 forms each: 0 tags in a DEBUG record or in the returned text (253 on `origin/dev`).
+- Each acceptance criterion of #918 has a test that fails on `origin/dev` and passes on the head. Mutants N1-N29 give the failure counts of "Guard mutants" (N28 differs only in how "the first half" is rounded; it is killed either way). Totals: `124 failed, 27 passed` (A only), `151 passed`, `190 passed`, `<WIDE>` `897 passed, 7 skipped` then `1024 passed, 7 skipped`.
+- With PR #919 (`16f6c83c`): both diffs apply in either order; `248 passed`; 0 tags in the logged command with both.
+
+**Cost note (not a finding).** "Risks / Trade-offs" measures only short values. For a long multi-line value (for example a PEM key in a `secrets/*.txt` file), each call of the mask does 3 `translate` calls of the full value. Measured by wrap-up 1: 20 plain values and one multi-line value of 1,743 characters, 20,000 lines masked one at a time and then joined: 1.07 s on `origin/dev`, 6.63 s on the head. The regression finder measured a real `run_streaming` of `cat` with 20,000 lines: 1.11 s, then 5.13 s. That is about 3,000 lines per second, faster than compose writes. A human decides whether to compute the spellings once for each `redact` tuple.

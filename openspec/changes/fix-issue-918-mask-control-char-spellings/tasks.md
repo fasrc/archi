@@ -133,3 +133,32 @@
       7. Confirm the link: `gh pr view <number> --repo fasrc/archi --json closingIssuesReferences
          -q '.closingIssuesReferences[].number'` prints `918` and nothing else. If it does not,
          fix the body with `gh pr edit` and check again.
+
+## 3. Post-PR review finding (ultracode, wrap-up 1)
+
+- [ ] 3.1 Apply patch C (finding C1, design "Post-PR review"), in ONE commit, then push. C
+      changes only 2 docstrings and 1 comment in `src/cli/utils/redaction.py`: no code, no
+      test. Call it `<C>` =
+      `openspec/changes/fix-issue-918-mask-control-char-spellings/patches/C-docstrings.diff`.
+      Findings C2 and C3 are already fixed (PR body and `design.md`); do nothing for them.
+      1. `sha256sum <C>` must give
+         `197544bd77118961533eba9a219684b00dc84b14330bb697ec70c75a82502ad9`.
+      2. `git apply --check -p1 <C>`, then `git apply -p1 <C>`. Then
+         `sha256sum src/cli/utils/redaction.py` must give
+         `a42daa4ea5fb7e209f88b976a44e3f17344048ece07a445291293d39ea828746`.
+      3. Run `<THREE>` plus `<NEW>`: `190 passed` (the same total as before C).
+      4. Run these commands and put their output in the commit body:
+         - `grep -c "that is not ASCII stays as it is in each form" src/cli/utils/redaction.py`: `1`.
+         - `grep -c "is not ASCII as it is, so for a value" src/cli/utils/redaction.py`: `1`.
+         - `grep -c "json.dumps writes each ASCII character" src/cli/utils/redaction.py`: `1`.
+         - `grep -c "json.dumps writes it\." src/cli/utils/redaction.py`: `0`.
+         - `git status --porcelain`, before you tick the box: exactly one line,
+           ` M src/cli/utils/redaction.py`.
+      5. Tick this box, `git add src/cli/utils/redaction.py` and this `tasks.md`, and commit
+         through the hook (section 0: `git commit -F <file>`, in the foreground). Message
+         first line: `docs(cli): name the not-ascii limit of the masking forms (#918)`.
+      6. `git status --porcelain` must print nothing. Push:
+         `git push origin fix/issue-918-mask-control-char-spellings`. Then
+         `git rev-parse HEAD` must equal the SHA that
+         `git ls-remote origin refs/heads/fix/issue-918-mask-control-char-spellings` prints.
+      7. Do NOT edit the PR body (wrap-up 1 already updated it) and do not comment on the PR.
