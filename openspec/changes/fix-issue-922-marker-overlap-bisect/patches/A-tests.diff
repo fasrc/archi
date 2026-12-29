@@ -1,0 +1,24 @@
+diff --git a/tests/unit/test_command_runner_masked_command.py b/tests/unit/test_command_runner_masked_command.py
+index 26eb5872..2027bbbf 100644
+--- a/tests/unit/test_command_runner_masked_command.py
++++ b/tests/unit/test_command_runner_masked_command.py
+@@ -665,6 +665,10 @@ def test_a_spelling_with_a_bracket_that_no_marker_touches_is_masked_in_place(
+         pytest.param("ab]c[REDACTED]", "ab]c", False, id="ends-where-a-marker-starts"),
+         pytest.param("[REDACTED]ab]c", "ab]c", False, id="starts-where-a-marker-ends"),
+         pytest.param("[REDACTE]ab]c", "]ab]c", False, id="no-marker"),
++        pytest.param(
++            "[REDACTED]x[REDACTED]", "]x", True, id="the-end-of-a-marker-before-another"
++        ),
++        pytest.param("[REDACTED]ab[REDACTED]", "ab", False, id="between-two-markers"),
+     ],
+ )
+ def test_a_marker_overlap_checks_each_occurrence_and_not_a_touch(
+@@ -673,6 +677,8 @@ def test_a_marker_overlap_checks_each_occurrence_and_not_a_touch(
+     # Each occurrence counts, also one that overlaps an earlier one: in the
+     # first case only the second occurrence reaches the marker. A spelling
+     # next to a marker shares no character with it, so it is masked in place.
++    # The last two cases have two markers, so the binary search for the
++    # marker to check has more than one choice (issue #922).
+     markers = [found.span() for found in re.finditer(re.escape("[REDACTED]"), text)]
+ 
+     assert _overlaps_a_marker(text, markers, spelling) is overlaps

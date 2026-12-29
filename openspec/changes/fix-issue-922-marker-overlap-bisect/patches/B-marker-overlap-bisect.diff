@@ -1,0 +1,46 @@
+diff --git a/openspec/changes/fix-issue-917-escaped-spellings-in-arguments/design.md b/openspec/changes/fix-issue-917-escaped-spellings-in-arguments/design.md
+index b58b1fad..4d026acf 100644
+--- a/openspec/changes/fix-issue-917-escaped-spellings-in-arguments/design.md
++++ b/openspec/changes/fix-issue-917-escaped-spellings-in-arguments/design.md
+@@ -99,7 +99,7 @@ No existing test changes its expected text. The existing D5 test of #913 (`test_
+   - D3 where no value shows (refuter finding F2): a shell quote at the edge of an occurrence that is also the first or last character of the value. The value `"ab\cd-0123456789` (it starts with a double quote) and the command `echo \""ab\\cd-0123456789"`: the argument is the value, D1 masks it, and `origin/dev` gives `echo '[REDACTED]'`. The doubled spelling `"ab\\cd-0123456789` occurs in the raw text with its first `"` as the opening quote, so the kept text has no `"` and is no spelling, and the text is `[REDACTED]`. A refuter measured 686 of 48,059 random commands (1.4 %) with values that start or end with a quote, and 3 of 52,293 with values that start and end with a letter.
+   - D3a: a spelling with an apostrophe in the arguments quoted again.
+ - **A raw value with an unmatched quote.** A value written raw with one quote (for example `v  '8139759483`) opens a quoted part that runs into the next words, so shlex reads the rest of the command in another way. No spelling of a later value is then in the arguments or in the raw text, and both `origin/dev` and the patched code show it. The random comparison found 546 such commands of 136,753; in each of them the patched text is equal to the `origin/dev` text.
+-- **Cost.** Each value gives up to 5 regular expressions in `_masked_arguments` in place of 1. D3 adds one pass over the command and up to 4 `str.find` loops per value, and D3a one `shlex.join` and up to 5 `in` tests per value, both only on the `shlex.join` path. `probe917/perf2.py` (a 157,964-byte command with 4,002 arguments and 50 values with one backslash each, written in single quotes, so that D1 masks each one and D3 and D3a run): 316 ms on `origin/dev`, 345 ms patched, `_a_spelling_changes` alone 15 ms (best of 3). A refuter measured a 30 KB self-overlapping spelling at 171 ms (33 ms on `origin/dev`) and 300 values at 31 ms (6 ms).
++- **Cost.** Each value gives up to 5 regular expressions in `_masked_arguments` in place of 1. D3 adds one pass over the command and up to 4 `str.find` loops per value, and D3a one `shlex.join` and up to 5 `in` tests per value, both only on the `shlex.join` path. `probe917/perf2.py` (a 157,964-byte command with 4,002 arguments and 50 values with one backslash each, written in single quotes, so that D1 masks each one and D3 and D3a run): 316 ms on `origin/dev`, 345 ms patched, `_a_spelling_changes` alone 15 ms (best of 3). A refuter measured a 30 KB self-overlapping spelling at 171 ms (33 ms on `origin/dev`) and 300 values at 31 ms (6 ms). For each occurrence of a spelling with `[` or `]`, `_overlaps_a_marker` finds the only marker to check by a binary search (issue #922), not by a scan of each marker: on the issue #922 benchmark (140,804 bytes, 4,401 arguments, 33 values) `_masked_command` takes 0.52 s, against 1.12 s with the scan and 0.51 s on `f543825e` (host, 2026-12-29).
+ - **N9 survives.** A restart of the occurrence search after the occurrence (in place of `start + 1`) fails no test. A random search of 88,392 commands built from self-overlapping spellings found no input where the two differ. The code keeps `start + 1`, as `mask_secret_values` and `_masked_arguments` do.
+ 
+ ## Test oracle (issue acceptance criteria)
+diff --git a/src/cli/utils/command_runner.py b/src/cli/utils/command_runner.py
+index c0466dbb..bb28a644 100644
+--- a/src/cli/utils/command_runner.py
++++ b/src/cli/utils/command_runner.py
+@@ -1,3 +1,4 @@
++import bisect
+ import os
+ import re
+ import shlex
+@@ -162,13 +163,20 @@ def _masked_arguments(
+ def _overlaps_a_marker(text: str, markers: list, spelling: str) -> bool:
+     """Return True if an occurrence of ``spelling`` in ``text`` overlaps a marker.
+ 
+-    ``markers`` holds the span of each ``[REDACTED]`` in ``text``. Each
+-    occurrence is checked, also one that overlaps an earlier one.
++    ``markers`` holds the span of each ``[REDACTED]`` in ``text``, in order.
++    The markers do not overlap, so their right ends are in order too. A
++    binary search finds the first marker that ends after the start of an
++    occurrence. Each marker before it ends at or before that start, and each
++    later marker starts after that marker ends, so the occurrence overlaps a
++    marker only if it overlaps that first one (issue #922). Each occurrence
++    is checked, also one that overlaps an earlier one.
+     """
++    rights = [right for _, right in markers]
+     start = text.find(spelling)
+     while start != -1:
+         end = start + len(spelling)
+-        if any(left < end and start < right for left, right in markers):
++        index = bisect.bisect_right(rights, start)
++        if index < len(markers) and markers[index][0] < end:
+             return True
+         start = text.find(spelling, start + 1)
+     return False
